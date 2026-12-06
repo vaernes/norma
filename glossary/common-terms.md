@@ -1,5 +1,5 @@
 ---
-spec_version: 1.0
+spec_version: "1.0"
 doc_id: GLOS-COM-01
 title: Standard Commercial & SLA Glossary
 version: 1.0.0

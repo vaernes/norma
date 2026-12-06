@@ -1,6 +1,6 @@
 ---
 name: norma
-description: Author, promote, link, lint, verify, and compile Norma v1.0 plain-text specifications, system architectures, legal contracts, and operational policies using the Assay fail-closed toolchain. Use whenever the user mentions Norma, Assay, Norma Folio, executable prose, intent-as-code, writing specs or contracts as plain text, running Stage 0-5 compilation (preflight, parse, link, lint, verify, emit), checking document ambiguity, verifying Given/When/Then oracles, or enforcing security classification and redaction lattices.
+description: Author and maintain Norma specifications, run the local Stage 0 policy check, and consult the proposed Assay and Norma Folio contracts. Systems engineering is the primary use case; profiles support other domains and optional classification schemes.
 ---
 
 # Norma
@@ -11,16 +11,16 @@ Author and compile plain-text specifications, architectures, contracts, and poli
 
 - Authoring a new Norma specification, architecture decision baseline, legal SLA, or operational policy from scratch.
 - Promoting rough human notes or legacy prose into valid Norma v1.0 syntax without introducing programmer jargon.
-- Running any or all stages of the **Assay** compiler pipeline (`preflight`, `parse`, `link`, `lint`, `verify`, `emit`).
+- Running Stage 0 preflight or discussing the proposed **Assay** compiler stages.
 - Auditing a document for ambiguity, missing actors, unit mismatches, decision table gaps, untested rules, or security ceiling violations.
-- Generating sanitized multi-target outputs (`pdf`, `md`, `openapi`, `json-policy`, `c4-diagram`, `compliance-matrix`) with full source-ID provenance and redaction logs.
+- Planning sanitized multi-target outputs and provenance checks; emission is not implemented.
 - Designing or implementing **Norma Folio** word processor features against the canonical AST and round-trip serialization contract.
 
 ## Repository Contracts
 
 Load the authoritative files directly from the repository rather than guessing syntax or error codes:
 
-- `spec/language.spec.md`: Complete Norma v1.0 specification (16 core primitives, 3 directives, security lattice, profiles, and Norma Folio editor contract).
+- `spec/language.spec.md`: Norma language specification (16 core primitives, two core directives, optional classification profiles, and the Norma Folio editor contract).
 - `tools/orchestrator.md`: Stage 0-5 pipeline execution rules and context isolation invariants.
 - `tools/preflight.tool.md`: Stage 0 deterministic security preflight contract.
 - `tools/parse.tool.md`: Stage 1 semantic parser contract.
@@ -28,19 +28,19 @@ Load the authoritative files directly from the repository rather than guessing s
 - `tools/lint.tool.md`: Stage 3 ambiguity, completeness, and profile linter contract.
 - `tools/verify.tool.md`: Stage 4 oracle verifier and invariant prover contract.
 - `tools/emit.tool.md`: Stage 5 target compiler, sanitizer, and provenance auditor contract.
-- `scripts/preflight.py`: Zero-dependency Python Stage 0 local preflight runner.
+- `scripts/preflight.py`: Python Stage 0 local preflight policy check.
 
 ## Core Principles
 
 1. **Progressive formality:** Valid plain Markdown is a valid Norma draft. Add formal primitives (`Rule:`, `Invariant:`, `Define:`, `Check:`, etc.) only where precision and enforceability matter.
 2. **Fail-closed compilation:** Never silently infer missing actors, invent undefined terms, suppress cross-file contradictions, or bypass classification ceilings during Assay compilation. Stop and report structured diagnostics so the human author remains in control.
 3. **Plain-text state on disk:** Stages communicate through inspectable files under `build/`, never hidden conversational assumptions.
-4. **Classification first:** Check security clearance and `AI-Runtime` boundaries before processing classified documents. Never downgrade higher-classified material without an explicit `Approve:` (`Action: declassify`) block.
+4. **Classification first:** Stage 0 checks a runtime declaration but does not verify or authorize an actual backend. This repository has no trusted host; do not send classified content to an AI model based on a preflight `PASS`. Never downgrade content without authorization under each applicable scheme.
 
 ## Workflow 1: Author or Promote Prose to Norma
 
 1. Consult `spec/language.spec.md` for exact frontmatter ordering, inline tokens (`[[Term]]`, `[@Actor]`, `[#ID]`, `{LEVEL: text}`), uppercase modality (`MUST`, `MUST NOT`, `SHOULD`, `MAY`), and the 16 core primitives.
-2. Select an appropriate `Profile:` and `ClassificationScheme:` (such as corporate `[CORP-SEC]` or national `[NAT-SEC]`).
+2. Select an appropriate domain `Profile:`. If classification is needed, select the organization's or jurisdictions' own classification profile or glossary; several independent schemes may apply.
 3. Keep narrative context as unmarked Markdown. Promote enforceable obligations into anchored blocks (`[PREFIX-NN] Rule:`, `Invariant:`, `Exception:`, `On-Violation:`), dynamics into `State:`, `Procedure:`, or `Table:`, and governance into `Decision:`, `Assumption:`, `Open:`, or `Approve:`.
 4. Add at least one concrete `Check:` (`Given / When / Then`) oracle per critical `Rule:` or `Invariant:`.
 5. Declare at least one `Target:` block specifying format, audience, `Max-Classification`, `Allowed-Caveats`, and `Sanitization` (`fail`, `redact`, or `omit`).
@@ -48,14 +48,14 @@ Load the authoritative files directly from the repository rather than guessing s
 
 ## Workflow 2: Run the Assay Compiler Pipeline (Stages 0-5)
 
-Execute stages sequentially and halt immediately on any `[ERROR]` diagnostic in Section 9.4 format:
+Only Stage 0 is implemented. Stages 1–5 below are proposed contracts, not an executable pipeline. Do not process classified content with an AI stage unless a trusted host independently verifies the actual backend and dispatches the exact captured, assessed bytes as required by `tools/orchestrator.md`.
 
 1. **Stage 0 (`preflight`):** Run `NORMA_AI_RUNTIME=<tier> python3 scripts/preflight.py <entry.norma.md>` locally (Non-AI). Confirm `build/preflight-manifest.md` verdict is `PASS`.
 2. **Stage 1 (`parse`):** Follow `tools/parse.tool.md`. Validate frontmatter, block types, anchors, portion inheritance, actors (`PARSE-ACTOR-ERR`), and uppercase modality (`PARSE-MODAL-ERR`).
 3. **Stage 2 (`link`):** Follow `tools/link.tool.md`. Emit `build/symbol-table.md`, `build/dep-graph.md`, and `build/linked-model.md`. Enforce symbol resolution, amendments, precedence, invariant protection, and classification ceilings (`SEC-CEILING-ERR`, `SEC-DOWNGRADE-ERR`).
 4. **Stage 3 (`lint`):** Follow `tools/lint.tool.md`. Audit `Open:` blockers in active docs, lowercase modals, vagueness, dimensional/unit consistency, decision table gaps/overlaps, state deadlocks, test coverage, and active `Profile:` rules. Ignore unmarked prose and `Note:` blocks.
-5. **Stage 4 (`verify`):** Follow `tools/verify.tool.md`. Produce explicit `[#ID]` derivation chains for every `Check:` and adversarially probe every `Invariant:` in `build/verification-trace.md`.
-6. **Stage 5 (`emit`):** Follow `tools/emit.tool.md`. Compile each `Target:` under its `Max-Classification`, `Allowed-Caveats`, and `Sanitization` policy (`fail`, `redact`, or `omit` with post-omission dangling reference checks). Verify 100% source-ID provenance in `build/provenance.md` and log redactions in `build/sanitization-log.md`.
+5. **Stage 4 (`verify`):** Require an independent checker and explicit model scope. AI-only probes are not proofs; unsupported or unverified results are `UNKNOWN` and halt.
+6. **Stage 5 (`emit`):** Require independent deterministic clearance, transformation-fidelity, provenance checks, and any required authenticated authorization. If these are unavailable, do not publish output.
 
 ## Diagnostic Format
 

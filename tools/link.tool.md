@@ -1,5 +1,5 @@
 ---
-spec_version: 1.0
+spec_version: "1.0"
 tool_id: assay.link
 stage: 2
 executor: ai
@@ -37,9 +37,9 @@ Resolve all symbols, cross-references, typed graph edges, amendments, precedence
      - `[DOC-A, DOC-B, ...]`: Higher-ranked document wins (log resolution).
      - Regardless of policy, an `Invariant:` conflict NEVER resolves by weakening the invariant (`LINK-INV-OVERRIDE-ERR`).
 5. **Security Lattice & Ceiling Verification:**
-   - For each document, compute `Effective-HWM = MAX(all local block ranks, all inline {LEVEL:} span ranks, all referenced imported symbol ranks)` and union all active caveats.
-   - Emit `SEC-CEILING-ERR` if `Effective-HWM` exceeds frontmatter `classification` or introduces any caveat missing from frontmatter `caveats`.
-   - Detect any block, alias, or `Amend:` that copies or summarizes content from a higher classification level into a lower classification level without a matching `Approve:` (`Action: declassify`, valid `From: LEVEL -> LEVEL`, `Approved-By:`, `Date:`). Emit `SEC-DOWNGRADE-ERR`.
+   - For each document and each independent scheme, compute `Effective-HWM = MAX(local marks, inline spans, referenced imported symbols)` within that scheme and union its caveats. Never compare ranks from different schemes.
+   - Emit `SEC-CEILING-ERR` if a scheme's `Effective-HWM` exceeds its frontmatter `classification` ceiling or introduces a caveat missing from that scheme's frontmatter `caveats`.
+   - Detect downgrades per scheme and require independently authenticated, policy-authorized approval. A matching `Approve:` block is a claim, not sufficient authorization. Emit `SEC-DOWNGRADE-ERR` when authorization is missing or unverifiable.
 
 ## Strict Prohibitions
 - MUST NOT invent missing definitions or resolve ambiguous symbols by guessing.

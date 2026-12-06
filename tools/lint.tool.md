@@ -1,5 +1,5 @@
 ---
-spec_version: 1.0
+spec_version: "1.0"
 tool_id: assay.lint
 stage: 3
 executor: ai

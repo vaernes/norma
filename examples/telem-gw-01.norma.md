@@ -1,12 +1,12 @@
 ---
-spec_version: 1.0
+spec_version: "1.0"
 doc_id: TELEM-GW-01
 title: Edge Telemetry Gateway Specification
 version: 1.0.0
 status: active
-owner: [@SystemsArchitect]
+owner: "[@SystemsArchitect]"
 profile: ../profiles/systems-architecture.md
-classification_scheme: ../policy/classification.md#NAT-SEC
+classification_scheme: ../profiles/classification.md#NAT-SEC
 classification: RESTRICTED
 caveats: [REL-NATO]
 default_portion: UNCLASSIFIED
@@ -81,6 +81,7 @@ Define: [[Max Forwarding Latency]]
   Transitions:
     - Init -> Active | On: Self-test passed | By: [@Gateway]
     - Active -> Maintenance | On: Signed maintenance token | By: [@SecOps]
+    - Maintenance -> Active | On: Maintenance complete and signed release | By: [@SecOps]
     - Active -> Degraded | On: Buffer utilization >= 80% | By: [@Gateway]
     - Degraded -> Active | On: Buffer utilization < 40% | By: [@Gateway]
 
@@ -88,7 +89,6 @@ Define: [[Max Forwarding Latency]]
   Match: unique
   Inputs: Buffer Utilization
   Outputs: Action
-
   | Buffer Utilization | Action |
   | :--- | :--- |
   | < 80% | Forward all frames |
@@ -115,7 +115,7 @@ Define: [[Max Forwarding Latency]]
   Action: release
   Approved-By: [@SystemsArchitect]
   Date: 2026-12-06
-  Rationale: Baseline v1.0 verified for deployment.
+  Rationale: Fictional example approval; no deployment verification is implied.
 
 [OUT-INT] Target: Internal Engineering Baseline (Restricted)
   Format: pdf

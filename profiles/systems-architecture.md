@@ -1,5 +1,5 @@
 ---
-spec_version: 1.0
+spec_version: "1.0"
 doc_id: PROF-ARCH-01
 title: Systems Architecture & Engineering Requirements Profile
 version: 1.0.0

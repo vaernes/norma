@@ -1,5 +1,5 @@
 ---
-spec_version: 1.0
+spec_version: "1.0"
 doc_id: PROF-LEGAL-01
 title: Legal Contracts & Service Level Agreements Profile
 version: 1.0.0

@@ -1,5 +1,5 @@
 ---
-spec_version: 1.0
+spec_version: "1.0"
 doc_id: GLOS-SI-01
 title: Standard Engineering Units & Operational Terms
 version: 1.0.0

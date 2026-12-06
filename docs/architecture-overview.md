@@ -2,13 +2,13 @@
 
 ## 1. Why Plain Text Needs a Next Level
 
-Moving from Word, PDF, and Excel to plain Markdown makes documents readable by AI, but vanilla Markdown only encodes *appearance* (headings, bold, lists) rather than *meaning*. **Norma** elevates plain text into **Executable Prose** (Intent-as-Code): human-legible UTF-8 source files backed by a type system, a security lattice, a fail-closed AI toolchain (**Assay**), and a projectional word processor (**Norma Folio**).
+Moving from Word, PDF, and Excel to plain Markdown makes documents readable by AI, but vanilla Markdown only encodes *appearance* (headings, bold, lists) rather than *meaning*. **Norma** targets maintainable systems engineering documents first, with reusable profiles for other domains. Optional classification profiles provide independent organization- or jurisdiction-specific schemes rather than imposing a universal lattice.
 
 | Dimension | Legacy Office (Word / PDF / Excel) | Docs-as-Code (Plain Markdown + Git) | Norma + Assay (Executable Prose) |
 | :--- | :--- | :--- | :--- |
 | **Core Unit** | Visual pages & cells | Unstructured text files | Typed, graph-linked semantic blocks |
-| **Error Checking** | Spellcheck & manual review | Broken links & formatting linters | Ambiguity linting, unit checks, table proofs, oracle tests |
-| **Security Model** | Passive page headers | External folder permissions | First-class portion marks, High-Water Mark, Stage 0 AI-Runtime gate |
+| **Error Checking** | Spellcheck & manual review | Broken links & formatting linters | Planned ambiguity checks, units, model-scoped proofs, and oracle tests |
+| **Security Model** | Passive page headers | External folder permissions | Optional per-scheme portion marks and preflight checks |
 | **Role of AI** | Summarizer / chatbot overlay | Search & drafting assistant | Modular Stage 1-5 compiler, linker, verifier, & sanitizer |
 | **Change Tracking** | "Track Changes" redlines | Line-by-line text diffs | Semantic impact diffs & automated regression verification |
 | **Outputs** | Static human document | Static HTML / PDF docs | Sanitized PDFs, OpenAPI, policies, diagrams, & provenance logs |
@@ -20,7 +20,7 @@ Rather than building a monolithic rigid DSL or running ad-hoc chat prompts:
 1. **The Source Document is Self-Contained:** Identity, imports, definitions, rules, verification oracles (`Check:`), security ceilings, and build `Target:` directives live together in plain text.
 2. **Assay Stages are Declarative Tool Contracts:** Each compiler pass (`tools/preflight.tool.md` through `tools/emit.tool.md`) is itself a versioned plain-text specification defining strict Inputs, Expected AI Operations, Prohibitions, On-Disk Outputs, and Fail-Closed Exit Gates.
 3. **Plain-Text Intermediate State on Disk:** Stages never pass hidden chat history. Stage 2 reads only the files Stage 1 wrote to `build/`. Every compilation step is inspectable, Git-diffable, and model-agnostic.
-4. **Deterministic Boundary at Stage 0:** `scripts/preflight.py` executes locally without any LLM to enforce `AI-Runtime` clearance before classified bytes ever reach a model.
+4. **Local Stage 0 Check:** `scripts/preflight.py` checks classification against a declared `AI-Runtime` without an LLM. The current prototype cannot verify the actual backend or prevent a separate program from sending files; a trusted host and transport boundary are still required.
 
 ## 3. Why 16 Orthogonal Primitives + Pluggable Profiles
 
@@ -31,9 +31,13 @@ Auditing real-world legal contracts, legislation, systems architectures, enginee
 - **Layer 3 - Dynamics (3):** `State:`, `Procedure:`, `Table:`
 - **Layer 4 - Governance & Lineage (5):** `Amend:`, `Decision:`, `Assumption:`, `Open:`, `Approve:`
 - **Layer 5 - Verification (1):** `Check:`
-- **Workspace & Build Directives (3):** `ClassificationScheme:`, `Profile:`, `Target:`
+- **Core Workspace & Build Directives (2):** `Profile:`, `Target:`; classification profiles optionally add `ClassificationScheme:`.
 
 Domain conventions (such as legal cure-window rules or engineering latency bounds) live in plain-text `profiles/*.md` files, so one single word processor serves lawyers, architects, engineers, and policy authors alike.
+
+Classification is also optional profile data. A document may use several
+independent schemes; their levels and caveats remain namespaced and are not
+ranked against one another.
 
 ## 4. Human Work Environment: Norma Folio
 

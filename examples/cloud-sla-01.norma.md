@@ -1,12 +1,12 @@
 ---
-spec_version: 1.0
+spec_version: "1.0"
 doc_id: SLA-CLOUD-01
 title: Cloud Platform Availability SLA
 version: 1.0.0
 status: active
-owner: [@LegalOps]
+owner: "[@LegalOps]"
 profile: ../profiles/legal-contract.md
-classification_scheme: ../policy/classification.md#CORP-SEC
+classification_scheme: ../profiles/classification.md#CORP-SEC
 classification: CONFIDENTIAL
 caveats: [NDA-REQUIRED]
 default_portion: PUBLIC
@@ -36,9 +36,9 @@ Actor: [@Customer]
   Executed master subscription agreement incorporating this SLA.
 
 Define: [[Monthly Uptime]]
-  Percentage of total minutes in a calendar month during which [[Production Services]] respond to health probes within [[Probe Timeout]].
+  Percentage of total minutes in a calendar month during which [[Production Services]] respond to health probes within [[Probe Timeout]], after excluding maintenance covered by [#SLA-01-E1].
   Aliases: [[Uptime]]
-  Formula: ((total_minutes - unplanned_downtime) / total_minutes) * 100
+  Formula: ((total_minutes - (observed_downtime - excluded_scheduled_downtime)) / total_minutes) * 100
   Unit: percent
 
 [SLA-01] Rule: [@Provider] MUST maintain at least 99.9% [[Monthly Uptime]]
@@ -57,7 +57,6 @@ Define: [[Monthly Uptime]]
   Match: first-match
   Inputs: [[Monthly Uptime]]
   Outputs: [[Service Credit]]
-
   | [[Monthly Uptime]] | [[Service Credit]] |
   | :--- | :--- |
   | >= 99.9% | 0% |
@@ -66,7 +65,7 @@ Define: [[Monthly Uptime]]
 
 [SLA-01-V1] On-Violation: [#SLA-01]
   Cure-Window: 15 [[Business Days]]
-  [@Provider] MUST apply the [[Service Credit]] specified in [#SLA-TBL-01] to the next invoice.
+  [@Provider] MUST notify [@Customer] of the [[Service Credit]] specified in [#SLA-TBL-01] within 15 [[Business Days]] and apply it to the next invoice.
 
 [SLA-03] [CONFIDENTIAL // NDA-REQUIRED] Rule: [@Provider] MUST retain root-cause
   postmortem telemetry logs for 180 calendar days and cap enterprise fee exposure at
@@ -85,15 +84,15 @@ Define: [[Monthly Uptime]]
 
 [SLA-01-T1] Check: Announced maintenance with 96h notice yields zero credit
   Verifies: [#SLA-01], [#SLA-01-E1], [#SLA-TBL-01], [#SLA-02]
-  Given raw [[Monthly Uptime]] is 99.8%
-  And 0.3% downtime was [[Scheduled Maintenance]] with 96 hours notice
+  Given raw observed uptime before exclusions is 99.7%
+  And 0.3% of total monthly minutes are downtime during [[Scheduled Maintenance]] with 96 hours notice
   Then effective [[Monthly Uptime]] is 100.0%
   And [@Provider] owes 0% [[Service Credit]]
 
 [SLA-01-T2] Check: Unplanned outage to 99.5% triggers 10% credit tier
   Verifies: [#SLA-01], [#SLA-01-V1], [#SLA-TBL-01], [#SLA-02]
   Given raw [[Monthly Uptime]] is 99.5% with no exceptions
-  Then [@Provider] owes 10% [[Service Credit]] within 15 [[Business Days]]
+  Then [@Provider] owes 10% [[Service Credit]] and MUST notify [@Customer] within 15 [[Business Days]]
   And [#SLA-02] remains satisfied
 
 [SLA-03-T1] Check: Confidential liability rule holds under NDA scope
@@ -105,7 +104,7 @@ Define: [[Monthly Uptime]]
   Action: release
   Approved-By: [@LegalOps]
   Date: 2026-12-06
-  Rationale: Standard v1.0 SLA baseline approved for customer distribution.
+  Rationale: Fictional example approval; no customer distribution is authorized.
 
 [OUT-NDA] Target: Full Customer SLA (Under NDA)
   Format: pdf
