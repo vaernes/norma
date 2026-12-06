@@ -112,6 +112,23 @@ class SkillInstallationTests(unittest.TestCase):
         self.assertIn(str(Path("docs") / "requirements.norma.md"), manifest)
         self.assertIn(str(Path("assets") / "profiles" / "classification.md"), manifest)
 
+    def test_installed_offline_checker_runs_from_another_workspace(self):
+        script = self.skill / "scripts" / "check.py"
+        example = self.skill / "assets" / "examples" / "telem-gw-01.norma.md"
+        result = subprocess.run(
+            [sys.executable, str(script), str(example)],
+            cwd=self.workspace,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[TELEM-GW-01:GW-01] -> [TELEM-GW-01:GW-01-T1]", result.stdout)
+        self.assertIn("UNKNOWN", result.stdout)
+        self.assertNotIn("[ERROR]", result.stdout)
+        self.assertFalse((self.workspace / "build").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
