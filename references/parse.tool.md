@@ -4,7 +4,7 @@ tool_id: assay.parse
 stage: 1
 executor: ai
 mode: fail-closed
-governs: spec/language.spec.md#2-5
+governs: references/language.spec.md#2-5
 ---
 
 # Assay Tool Specification: Stage 1 Semantic Parser
@@ -14,7 +14,7 @@ Transform each raw Norma document listed in `build/preflight-manifest.md` into a
 
 ## Inputs
 1. `build/preflight-manifest.md` (must show Stage 0 `PASS`).
-2. `spec/language.spec.md` (v1.0).
+2. `references/language.spec.md` (v1.0).
 3. All source files listed in the manifest closure.
 
 ## Expected AI Operations

@@ -4,7 +4,7 @@ tool_id: assay.lint
 stage: 3
 executor: ai
 mode: fail-closed
-governs: spec/language.spec.md#3-7,9.4
+governs: references/language.spec.md#3-7,9.4
 ---
 
 # Assay Tool Specification: Stage 3 Ambiguity, Completeness & Profile Linter

@@ -18,7 +18,7 @@ Moving from Word, PDF, and Excel to plain Markdown makes documents readable by A
 Rather than building a monolithic rigid DSL or running ad-hoc chat prompts:
 
 1. **The Source Document is Self-Contained:** Identity, imports, definitions, rules, verification oracles (`Check:`), security ceilings, and build `Target:` directives live together in plain text.
-2. **Assay Stages are Declarative Tool Contracts:** Each compiler pass (`tools/preflight.tool.md` through `tools/emit.tool.md`) is itself a versioned plain-text specification defining strict Inputs, Expected AI Operations, Prohibitions, On-Disk Outputs, and Fail-Closed Exit Gates.
+2. **Assay Stages are Declarative Tool Contracts:** Each compiler pass (`references/preflight.tool.md` through `references/emit.tool.md`) is itself a versioned plain-text specification defining strict Inputs, Expected AI Operations, Prohibitions, On-Disk Outputs, and Fail-Closed Exit Gates.
 3. **Plain-Text Intermediate State on Disk:** Stages never pass hidden chat history. Stage 2 reads only the files Stage 1 wrote to `build/`. Every compilation step is inspectable, Git-diffable, and model-agnostic.
 4. **Local Stage 0 Check:** `scripts/preflight.py` checks classification against a declared `AI-Runtime` without an LLM. The current prototype cannot verify the actual backend or prevent a separate program from sending files; a trusted host and transport boundary are still required.
 
@@ -33,7 +33,7 @@ Auditing real-world legal contracts, legislation, systems architectures, enginee
 - **Layer 5 - Verification (1):** `Check:`
 - **Core Workspace & Build Directives (2):** `Profile:`, `Target:`; classification profiles optionally add `ClassificationScheme:`.
 
-Domain conventions (such as legal cure-window rules or engineering latency bounds) live in plain-text `profiles/*.md` files, so one single word processor serves lawyers, architects, engineers, and policy authors alike.
+Domain conventions (such as legal cure-window rules or engineering latency bounds) live in plain-text `assets/profiles/*.md` files, so one single word processor serves lawyers, architects, engineers, and policy authors alike.
 
 Classification is also optional profile data. A document may use several
 independent schemes; their levels and caveats remain namespaced and are not

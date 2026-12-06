@@ -12,22 +12,29 @@ ROOT = Path(__file__).resolve().parents[1]
 class GrammarConformanceTests(unittest.TestCase):
     def test_published_frontmatter_uses_valid_string_versions(self):
         errors = []
-        for folder in ("spec", "tools", "profiles", "glossary", "policy", "examples"):
-            for path in sorted((ROOT / folder).glob("*.md")):
-                try:
-                    metadata, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
-                except ValueError as exc:
-                    errors.append(f"{path.relative_to(ROOT)}: {exc}")
-                    continue
-                if not isinstance(metadata.get("spec_version"), str):
-                    errors.append(f"{path.relative_to(ROOT)}: spec_version must be a YAML string")
-                if "owner" in metadata and not isinstance(metadata["owner"], str):
-                    errors.append(f"{path.relative_to(ROOT)}: owner must be a YAML string")
+        references = ROOT / "references"
+        paths = [
+            references / "language.spec.md",
+            references / "orchestrator.md",
+            *references.glob("*.tool.md"),
+        ]
+        for folder in ("profiles", "glossary", "policy", "examples"):
+            paths.extend((ROOT / "assets" / folder).glob("*.md"))
+        for path in sorted(paths):
+            try:
+                metadata, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                errors.append(f"{path.relative_to(ROOT)}: {exc}")
+                continue
+            if not isinstance(metadata.get("spec_version"), str):
+                errors.append(f"{path.relative_to(ROOT)}: spec_version must be a YAML string")
+            if "owner" in metadata and not isinstance(metadata["owner"], str):
+                errors.append(f"{path.relative_to(ROOT)}: owner must be a YAML string")
         self.assertEqual(errors, [], "\n".join(errors))
 
     def test_published_normative_tables_are_contiguous_blocks(self):
         errors = []
-        paths = [ROOT / "spec" / "language.spec.md", *(ROOT / "examples").glob("*.md")]
+        paths = [ROOT / "references" / "language.spec.md", *(ROOT / "assets" / "examples").glob("*.md")]
         table_header = re.compile(r"^\[[A-Z][A-Z0-9-]*\]\s+(?:\[[^\]]+\]\s+)*Table:")
         for path in paths:
             lines = path.read_text(encoding="utf-8").splitlines()
@@ -44,7 +51,7 @@ class GrammarConformanceTests(unittest.TestCase):
         self.assertEqual(errors, [], "\n".join(errors))
 
     def test_telemetry_state_machine_has_no_reachable_dead_end(self):
-        text = (ROOT / "examples" / "telem-gw-01.norma.md").read_text(encoding="utf-8")
+        text = (ROOT / "assets" / "examples" / "telem-gw-01.norma.md").read_text(encoding="utf-8")
         match = re.search(r"(?m)^\[GW-STATE\] State:[^\n]*(?:\n  [^\n]*)*", text)
         self.assertIsNotNone(match)
         block = match.group(0)
@@ -70,8 +77,8 @@ class GrammarConformanceTests(unittest.TestCase):
 
     def test_maintenance_check_uses_consistent_percentages(self):
         paths = [
-            ROOT / "spec" / "language.spec.md",
-            ROOT / "examples" / "cloud-sla-01.norma.md",
+            ROOT / "references" / "language.spec.md",
+            ROOT / "assets" / "examples" / "cloud-sla-01.norma.md",
         ]
         for path in paths:
             with self.subTest(path=path):

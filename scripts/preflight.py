@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
 Norma / Assay — Stage 0 Deterministic Security Preflight Gate (Non-AI).
-Implements tools/preflight.tool.md against spec/language.spec.md v1.0.
+Implements references/preflight.tool.md against references/language.spec.md v1.0.
 
 Usage:
-    NORMA_AI_RUNTIME=air-gapped-only python3 scripts/preflight.py examples/telem-gw-01.norma.md
+    NORMA_AI_RUNTIME=air-gapped-only python3 scripts/preflight.py assets/examples/telem-gw-01.norma.md
 """
 
 from __future__ import annotations
@@ -526,7 +526,10 @@ def run_preflight(entry: Path, active_runtime: str, repo_root: Path, build_dir: 
 
 def main() -> int:
     if len(sys.argv) < 2:
-        print("Usage: NORMA_AI_RUNTIME=<none|any|private-tenant|air-gapped-only> python3 scripts/preflight.py <entry.norma.md>")
+        print(
+            "Usage: NORMA_AI_RUNTIME=<none|any|private-tenant|air-gapped-only> "
+            f'python3 "{sys.argv[0]}" <entry.norma.md>'
+        )
         return 2
 
     entry = Path(sys.argv[1]).resolve()

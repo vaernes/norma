@@ -4,7 +4,7 @@ tool_id: assay.link
 stage: 2
 executor: ai
 mode: fail-closed
-governs: spec/language.spec.md#3-7
+governs: references/language.spec.md#3-7
 ---
 
 # Assay Tool Specification: Stage 2 Semantic Linker & Security Lattice Checker

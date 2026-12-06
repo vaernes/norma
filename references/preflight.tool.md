@@ -4,13 +4,13 @@ tool_id: assay.preflight
 stage: 0
 executor: deterministic-local
 mode: fail-closed
-governs: spec/language.spec.md#6.2
+governs: references/language.spec.md#6.2
 ---
 
 # Assay Tool Specification: Stage 0 Security Preflight Gate
 
 ## Purpose
-Check classification locally without an AI model. The current implementation compares a declared runtime with policy but cannot verify the actual backend or authorize a model request. A trusted host must enforce the boundary described in `tools/orchestrator.md`.
+Check classification locally without an AI model. The current implementation compares a declared runtime with policy but cannot verify the actual backend or authorize a model request. A trusted host must enforce the boundary described in `references/orchestrator.md`.
 
 ## Inputs
 1. Target entry Norma source file(s) (`*.norma.md` or `*.md`).

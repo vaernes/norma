@@ -4,7 +4,7 @@ tool_id: assay.emit
 stage: 5
 executor: proposed-deterministic-guard-with-ai-assist
 mode: fail-closed
-governs: spec/language.spec.md#8,9.4
+governs: references/language.spec.md#8,9.4
 ---
 
 # Assay Tool Specification: Stage 5 Target Compiler, Sanitizer & Provenance Auditor

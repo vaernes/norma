@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "preflight.py"
-SCHEME = ROOT / "policy" / "classification.md"
+SCHEME = ROOT / "assets" / "policy" / "classification.md"
 
 
 class PreflightTests(unittest.TestCase):
@@ -89,14 +89,14 @@ class PreflightTests(unittest.TestCase):
         self.assertIn("[ERROR]", diagnostics.read_text(encoding="utf-8"))
 
     def test_existing_restricted_example_requires_air_gap(self):
-        example = ROOT / "examples" / "telem-gw-01.norma.md"
+        example = ROOT / "assets" / "examples" / "telem-gw-01.norma.md"
         allowed = self.run_preflight(example, "air-gapped-only")
         blocked = self.run_preflight(example, "any")
         self.assertEqual(allowed.returncode, 0, allowed.stderr)
         self.assert_rejected(blocked)
 
     def test_existing_corporate_example_requires_air_gap(self):
-        example = ROOT / "examples" / "cloud-sla-01.norma.md"
+        example = ROOT / "assets" / "examples" / "cloud-sla-01.norma.md"
         self.assert_rejected(self.run_preflight(example, "any"))
         allowed = self.run_preflight(example, "air-gapped-only")
         self.assertEqual(allowed.returncode, 0, allowed.stderr)
@@ -449,7 +449,7 @@ class PreflightTests(unittest.TestCase):
         self.assertNotIn("**PASS**", manifest)
 
     def test_bundled_multi_jurisdiction_example(self):
-        path = ROOT / "examples" / "multi-jurisdiction.norma.md"
+        path = ROOT / "assets" / "examples" / "multi-jurisdiction.norma.md"
         self.assertTrue(path.is_file(), "The multi-jurisdiction example is missing")
         self.assert_rejected(self.run_preflight(path, "any"))
         allowed = self.run_preflight(path, "air-gapped-only")

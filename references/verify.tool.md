@@ -4,7 +4,7 @@ tool_id: assay.verify
 stage: 4
 executor: proposed-ai-assist-and-independent-checker
 mode: fail-closed
-governs: spec/language.spec.md#5.5,5.16,9.4
+governs: references/language.spec.md#5.5,5.16,9.4
 ---
 
 # Assay Tool Specification: Stage 4 Oracle and Invariant Verification
