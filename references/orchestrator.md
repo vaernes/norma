@@ -13,7 +13,11 @@ governs: references/language.spec.md
 Coordinate sequential execution of Assay Stages 0 through 5 over plain-text build artifacts in `build/` with zero hidden cross-stage memory and strict fail-closed gating.
 
 ## Implementation Status and Trusted Boundary
-This is a proposed host contract, not an implemented runner. Stages 1–5 and their runtime adapters are not provided. Stage 0's `PASS` only checks a runtime declaration; its manifest explicitly does not grant AI authorization.
+This is a proposed full host contract, not an implemented trusted runner.
+`scripts/assay.py` provides a bounded local pipeline and preview, but does not
+implement the complete stages, isolated AI adapters, or a trusted host.
+Stage 0's `PASS` only checks a runtime declaration; its manifest explicitly
+does not grant AI authorization.
 
 Before any AI stage can be implemented, a trusted host MUST:
 - Identify and authorize the actual backend and transport using operator-controlled policy and independently established isolation; an environment variable or model's self-description is not attestation.

@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import shutil
@@ -128,6 +129,65 @@ class SkillInstallationTests(unittest.TestCase):
         self.assertIn("UNKNOWN", result.stdout)
         self.assertNotIn("[ERROR]", result.stdout)
         self.assertFalse((self.workspace / "build").exists())
+
+    def test_installed_offline_checker_emits_json_from_another_workspace(self):
+        script = self.skill / "scripts" / "check.py"
+        example = self.skill / "assets" / "examples" / "cloud-sla-01.norma.md"
+        result = subprocess.run(
+            [sys.executable, str(script), "--format", "json", str(example)],
+            cwd=self.workspace,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        results = {item["anchor"]: item["status"] for item in payload["verification"]}
+        self.assertEqual(results["SLA-TBL-T1"], "PASS")
+        self.assertEqual(results["SLA-01-T1"], "UNKNOWN")
+        self.assertTrue(payload["failed"])
+        self.assertFalse((self.workspace / "build").exists())
+
+    def test_installed_system_design_examples_resolve_from_another_workspace(self):
+        script = self.skill / "scripts" / "check.py"
+        for name in ("gateway-ssdd.norma.md", "gateway-validator-ssdd.norma.md"):
+            with self.subTest(example=name):
+                example = self.skill / "assets" / "examples" / name
+                result = subprocess.run(
+                    [sys.executable, str(script), "--format", "json", str(example)],
+                    cwd=self.workspace,
+                    env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                payload = json.loads(result.stdout)
+                self.assertEqual([item for item in payload["diagnostics"] if item["severity"] == "ERROR"], [])
+                self.assertEqual(
+                    {item["anchor"] for item in payload["coverage"]},
+                    {"REQ-01", "REQ-02", "REQ-03", "VREQ-01", "VREQ-02"},
+                )
+                self.assertEqual(len(payload["verification"]), 8)
+                self.assertTrue(all(item["status"] == "UNKNOWN" for item in payload["verification"]))
+                self.assertTrue(payload["failed"])
+                self.assertFalse((self.workspace / "build").exists())
+
+    def test_installed_offline_pipeline_runs_from_another_workspace(self):
+        source = self.skill / "assets" / "examples" / "offline-numeric.norma.md"
+        output = self.workspace.parent / "assay-output"
+        result = subprocess.run(
+            [sys.executable, str(self.skill / "scripts" / "assay.py"), str(source), "--output-dir", str(output)],
+            cwd=self.workspace,
+            env=dict(os.environ, NORMA_AI_RUNTIME="any", PYTHONDONTWRITEBYTECODE="1"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Gateway MUST Response Time <= 250", (output / "dist" / "requirements.md").read_text(encoding="utf-8"))
+        self.assertIn("not cleared for distribution", result.stdout)
 
 
 if __name__ == "__main__":

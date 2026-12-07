@@ -1,12 +1,13 @@
 # Norma
 
-Norma is an agent skill for creating and maintaining plain-text specifications,
-primarily systems engineering documents. It includes a specification language,
-reusable profiles and examples, and a local preflight tool. The language uses
-readable UTF-8 Markdown to capture requirements, definitions, actors,
-interfaces, decisions, and checks with stable identifiers and references.
-Profiles adapt it to other uses, such as legal agreements and operational
-policies.
+Norma is an agent skill for creating and maintaining plain-text systems
+engineering documents, especially system/subsystem specifications (SSS) and
+system/subsystem design descriptions (SSDD). It includes a specification
+language, reusable profiles and examples, and a local preflight tool. The
+language uses readable UTF-8 Markdown to capture requirements, definitions,
+actors, interfaces, decisions, and checks with stable identifiers and
+references. Profiles adapt it to other uses, such as legal agreements and
+operational policies.
 
 Norma documents can start as ordinary Markdown and gain structure gradually.
 For example:
@@ -35,6 +36,16 @@ natural-language `Check:`. It evaluates only the small numeric subset described
 below. See the [language specification](references/language.spec.md) and
 [examples](assets/examples/) for complete documents.
 
+## Systems engineering documents
+
+The [systems engineering guide](references/systems-engineering.md) explains
+how to separate SSS requirements from SSDD design and trace requirements to
+design and verification. Linked, fictional system and subsystem examples
+exercise requirement refinement, component allocation, and planned checks.
+The guide discusses ISO/IEC/IEEE 12207 lifecycle processes, ISO/IEC/IEEE 15289
+information items, and the supplied MIL-STD-498 outlines. It is a starting
+point, not a prescribed ISO template or a claim of standards conformance.
+
 ## Project status
 
 Norma is a **prototype**, not a finished compiler or editor:
@@ -44,9 +55,10 @@ Norma is a **prototype**, not a finished compiler or editor:
 - **Norma language**: read or edit its Markdown documents in any text editor.
 - **Assay**: the proposed compiler and verification toolchain. Its local Stage 0
   preflight policy check is implemented. A separate offline authoring checker
-  supports limited parsing, linking, coverage, and numeric checks; it is not
-  an implementation of the complete Assay stages or runner. Emission remains
-  a specification.
+  supports limited parsing, linking, linting, numeric checks, and invariant
+  proofs. A bounded local runner can produce stage artifacts and a Markdown
+  preview for a very small subset; it does not implement the complete Assay
+  stages or trusted host.
 - **Norma Folio**: a proposed projectional editor contract, not an
   implemented application.
 
@@ -178,21 +190,49 @@ $SkillDir = Join-Path $HOME ".copilot/skills/norma"
 
 The checker reads local imports, profiles, and profile default imports. It
 reports supported structural errors, unresolved or ambiguous references, and
-the `Check:` blocks referencing each rule or invariant. Terms, aliases, and
-actors resolve in the import scope; `[#ID]` is local and `[#DOC_ID:ID]`
-addresses an imported document. Coverage is a reference count, not evidence
-that a check passed. Plain Markdown may remain an unenveloped draft.
+the `Check:` blocks referencing each rule or invariant. It also reports
+unresolved `Open:` blocks according to document status and warns about
+lowercase modality in normative blocks. Terms, aliases, and actors resolve in
+the import scope; `[#ID]` is local and `[#DOC_ID:ID]` addresses an imported
+document. Coverage is a reference count, not evidence that a check passed.
+Plain Markdown may remain an unenveloped draft.
 
 It does not modify inputs or write build artifacts. Diagnostics and results
 printed to the terminal can contain sensitive source details. It is not a
 classification or security check, does not run preflight or AI, and does not
 authorize sending content to a model.
 
-The exit code is `0` when the supported checks report no errors, failures, or
-unknowns; `1` for an error, a failed assertion, or `UNKNOWN`; and `2` for
-command-line usage errors. Warnings and a document with no checks do not fail
-the command and do not imply verification. The telemetry example returns `1`
-because its natural-language scenario and invariant cannot yet be verified.
+The exit code is `0` when the supported checks report no errors, failures,
+violated invariants, or unknowns; `1` otherwise; and `2` for command-line
+usage errors. Warnings and a document with no checks do not fail the command
+and do not imply verification. The telemetry example returns `1` because its
+natural-language scenario and invariant cannot yet be verified.
+
+For machine-readable output, pass `--format json`:
+
+```bash
+"$SKILL_DIR/.venv/bin/python" "$SKILL_DIR/scripts/check.py" --format json \
+  "$SKILL_DIR/assets/examples/cloud-sla-01.norma.md"
+```
+
+The JSON object uses `schema_version: 1` and contains `entry`, `failed`,
+`diagnostics`, `coverage`, and `verification`. Paths are relative to the
+current working directory. Diagnostics contain `severity`, `code`, `file`,
+`line`, `anchor`, `span`, `message`, and `fix`; `line` and `anchor` can be
+null, and `fix` can be empty. Coverage entries contain `file`, `line`,
+`doc_id`, `anchor`, `kind`, and a `checks` list of the same location fields.
+Verification entries contain those location fields plus `status` and
+`detail`. `doc_id` and `anchor` can be null for drafts or invalid blocks.
+Check statuses are `PASS`, `FAIL`, or `UNKNOWN`; invariant statuses are
+`PROVED`, `VIOLATED`, or `UNKNOWN`.
+Input-reading failures also produce this JSON shape, with a diagnostic and
+empty coverage and verification lists. Command-line usage errors are
+reported by argparse as text on stderr.
+
+JSON mode uses the same exit codes as text mode. In CI, redirect stdout if a
+report file is needed, and protect it as potentially sensitive. A false
+`failed` value indicates only that this checker's supported subset found no
+failure or unknown; it is not proof of the document.
 
 ### Supported numeric verification
 
@@ -225,10 +265,121 @@ The visible entry and check scopes may contain only one rule and no
 invariants, exceptions, amendments, states, procedures, or tables.
 
 `PASS` means only that this bounded comparison agrees with the scenario;
-`FAIL` means it disagrees. Other forms and all invariant proofs are `UNKNOWN`,
-including scenarios with additional conditions or errors in scope. None of
-these results proves that the model describes a real system or constitutes
-full Assay verification.
+`FAIL` means it disagrees.
+
+The checker can also evaluate one-input, one-output numeric tables using
+dedicated table-only scenarios, such as the checks alongside the service-credit
+table in [cloud-sla-01.norma.md](assets/examples/cloud-sla-01.norma.md):
+
+```markdown
+[SLA-TBL-T1] Check: Target uptime receives no credit
+  Verifies: [#SLA-TBL-01]
+  Given [[Monthly Uptime]] = 99.9%
+  Then [[Service Credit]] = 0%
+```
+
+The table must have exactly two columns headed by its `Inputs:` and `Outputs:`
+term references. Each condition is a decimal comparison (`<`, `<=`, `==`,
+`>=`, or `>`), optionally combined with `and`; each output is a decimal.
+The scenario must contain exactly one table reference, one `Given` input,
+and one `Then` output. Plain numbers are assumed to use their terms' units.
+For `%`, the corresponding term must declare `Unit: percent`, and every
+value in that column must use `%`; units are not converted.
+
+`Match: first-match` uses the first matching row. `Match: unique` (the default)
+returns `UNKNOWN` if any supported rows overlap, including at a shared
+inclusive boundary. A missing match, unsupported row or attribute, unsupported
+unit, or amendment in scope also produces `UNKNOWN`. Input formulas are not
+evaluated: the `Given` value is an assumption. The input term may have
+`Unit:`, `Aliases:`, and `Formula:` attributes; the output term may have
+`Unit:` and `Aliases:`. Other attributes, including fixed values and ranges,
+are unsupported. This evaluates the specified input only; it does not
+establish that the table is complete for all inputs.
+
+Other scenarios are `UNKNOWN`, including checks with additional conditions
+or errors in scope. A table-only `PASS` does not pass other rules or
+invariants. None of these results proves that the model describes a real
+system or constitutes full Assay verification.
+
+### Supported numeric invariant proofs
+
+The checker can prove or refute a single invariant over an explicit closed
+decimal range:
+
+```markdown
+Define: [[Load]]
+  Input load.
+  Range: [0, 100]
+  Unit: percent
+
+[INV-01] Invariant: [[Load]] MUST <= 100
+```
+
+`Range: [minimum, maximum]` is an inclusive model assumption. The invariant
+must be on one line and use `<`, `<=`, `==`, `!=`, `>=`, or `>` with a
+decimal literal in the same unit. The model supports one document, one
+definition, and one invariant; imports, profiles, precedence, other norms,
+additional definition attributes, and applicability qualifiers are
+unsupported. `PROVED` means the comparison holds for every decimal in the
+declared range. `VIOLATED` includes an independently reproduced
+counterexample; unsupported or empty models are `UNKNOWN`. The proof is
+relative to the stated range, not a proof about a real system.
+
+## Run the bounded offline pipeline
+
+The local [Assay runner](scripts/assay.py) exercises a restricted deterministic
+subset of preflight, parsing, linking, linting, verification, and Markdown
+preview. It does not invoke AI and is **not** the complete Assay orchestrator.
+For example, from a workspace on Linux or macOS:
+
+```bash
+SKILL_DIR="$HOME/.copilot/skills/norma"
+OUTPUT_PARENT="$(mktemp -d)"
+"$SKILL_DIR/.venv/bin/python" "$SKILL_DIR/scripts/assay.py" \
+  "$SKILL_DIR/assets/examples/offline-numeric.norma.md" \
+  --output-dir "$OUTPUT_PARENT/run"
+```
+
+In PowerShell:
+
+```powershell
+$SkillDir = Join-Path $HOME ".copilot/skills/norma"
+$OutputParent = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+New-Item -ItemType Directory -Path $OutputParent | Out-Null
+& "$SkillDir/.venv/Scripts/python.exe" "$SkillDir/scripts/assay.py" `
+  "$SkillDir/assets/examples/offline-numeric.norma.md" `
+  --output-dir (Join-Path $OutputParent "run")
+```
+
+`--output-dir` must name a **new** directory with an existing parent; existing
+files are never overwritten. On POSIX, the resolved parent and its ancestors
+must be owned by the current user or root and not writable by other users,
+except for a sticky directory such as `/tmp`. The runner creates private
+directories with owner-only permissions on POSIX; on other systems protect the
+output directory using appropriate permissions. Writing the preview requires
+a filesystem supporting hard links. Artifacts are written under the output
+directory's `build/` and the preview under `dist/`. Treat both as potentially
+sensitive. Use
+`--through preflight|parse|link|lint|verify|emit` to stop after a stage;
+the default is `emit`.
+
+Parsing requires the compilation envelope. Linking and later stages currently
+support **one document with one single-line numeric rule or invariant**; imports,
+profiles, classification schemes, precedence, tables, exceptions, amendments,
+states, and procedures are unsupported. A rule needs at least one supported
+`Check:`; an invariant must be proved over the closed range described above.
+The emitter accepts one anchored `Target:` with `Format: md`, an `Output:`
+under `dist/`, optional `Sanitization: fail`, and either `Include: rules` or
+`Include: invariants` matching the source. Other target options fail closed.
+Unsupported constructs, failed checks, violated invariants, and unknown
+verification stop the pipeline.
+
+The preview preserves the numeric statement and records source and
+output hashes, but it is **not cleared for distribution**. There is no
+classification sanitizer, trusted AI host, independent clearance, or real-world
+proof. Use only data you are permitted to process locally: the absence of
+classification marks does not prove a document is unclassified. A preflight
+`PASS` does not authorize an AI request.
 
 ## Classification profiles
 
@@ -293,6 +444,6 @@ verified deployments, approved policies, or legal advice.
 | [SKILL.md](SKILL.md) | Skill entry point and workflows |
 | [references/](references/) | Language, architecture, and Assay stage contracts |
 | [assets/](assets/) | Profiles, glossaries, policies, and example documents |
-| [scripts/](scripts/) | Stage 0 preflight and partial offline checker |
+| [scripts/](scripts/) | Stage 0 preflight, partial checker, and bounded offline runner |
 | [requirements.txt](requirements.txt) | Preflight's Python dependency |
 | [tests/](tests/) | Preflight and example conformance tests |

@@ -10,7 +10,7 @@ governs: references/language.spec.md#8,9.4
 # Assay Tool Specification: Stage 5 Target Compiler, Sanitizer & Provenance Auditor
 
 ## Purpose
-Define the intended safe emission of verified Norma specifications. AI may propose transformations, but classification filtering, sanitization, and provenance validation require independent deterministic enforcement. This stage and its guard are not implemented.
+Define the intended safe emission of verified Norma specifications. AI may propose transformations, but classification filtering, sanitization, and provenance validation require independent deterministic enforcement. The full stage and clearance guard are not implemented; the offline runner only creates a narrowly scoped local preview.
 
 ## Inputs
 1. `build/linked-model.md`, `build/symbol-table.md`, and `build/dep-graph.md` from Stage 2.

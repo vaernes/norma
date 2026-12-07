@@ -55,11 +55,20 @@ TERM = re.compile(r"\[\[([^\[\]\r\n]+)\]\]")
 ACTOR = re.compile(r"\[@([^\[\]\r\n]+)\]")
 REFERENCE = re.compile(r"\[#([^\[\]\r\n]+)\]")
 MODALITY = re.compile(r"\b(?:MUST|SHOULD|MAY)\b")
+LOWER_MODALITY = re.compile(r"\b(?:must|shall|should|will|cannot|may[ \t]+not)\b")
 NUMBER = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)"
+QUANTITY = re.compile(rf"({NUMBER})(%?)")
+TABLE_COMPARISON = re.compile(rf"(<=|>=|==|<|>)[ \t]*({NUMBER})(%?)")
+TABLE_GIVEN = re.compile(rf"^  Given \[\[([^\[\]\r\n]+)\]\] = ({NUMBER})(%?)$")
+TABLE_THEN = re.compile(rf"^  Then \[\[([^\[\]\r\n]+)\]\] = ({NUMBER})(%?)$")
 NUMERIC_RULE = re.compile(
     rf"^\s*\[@([^\[\]\r\n]+)\]\s+MUST\s+\[\[([^\[\]\r\n]+)\]\]"
     rf"\s*(<=|>=|==|!=|<|>)\s*({NUMBER})\s*$"
 )
+NUMERIC_INVARIANT = re.compile(
+    rf"^\s*\[\[([^\[\]\r\n]+)\]\]\s+MUST\s+(<=|>=|==|!=|<|>)\s*({NUMBER})\s*$"
+)
+CLOSED_RANGE = re.compile(rf"\[[ \t]*({NUMBER})[ \t]*,[ \t]*({NUMBER})[ \t]*\]")
 NUMERIC_GIVEN = re.compile(rf"^  Given \[\[([^\[\]\r\n]+)\]\] = ({NUMBER})$")
 NUMERIC_THEN = re.compile(r"^  Then \[#([^\[\]\r\n]+)\] is (satisfied|violated)$")
 
@@ -132,6 +141,25 @@ class Verification:
     detail: str
 
 
+@dataclass(frozen=True)
+class Bound:
+    value: Decimal
+    inclusive: bool
+
+
+@dataclass(frozen=True)
+class Interval:
+    lower: Bound | None = None
+    upper: Bound | None = None
+
+    def contains(self, value: Decimal) -> bool:
+        if self.lower and (value < self.lower.value or (value == self.lower.value and not self.lower.inclusive)):
+            return False
+        if self.upper and (value > self.upper.value or (value == self.upper.value and not self.upper.inclusive)):
+            return False
+        return True
+
+
 @dataclass
 class Report:
     workspace: Workspace
@@ -141,7 +169,8 @@ class Report:
     @property
     def failed(self) -> bool:
         return any(item.severity == "ERROR" for item in self.workspace.diagnostics) or any(
-            result.status != "PASS" for result in self.verification
+            result.status != ("PROVED" if result.block.kind == "Invariant" else "PASS")
+            for result in self.verification
         )
 
 
@@ -537,6 +566,30 @@ def verifies(block: Block) -> list[str] | None:
     return token_list(values[0], REFERENCE) if len(values) == 1 else None
 
 
+def lint_workspace(workspace: Workspace) -> None:
+    for document in workspace.documents.values():
+        status = document.source.metadata.get("status", "draft")
+        for block in document.blocks:
+            if block.kind == "Open" and isinstance(status, str) and status in {"active", "draft", "review"}:
+                active = status == "active"
+                workspace.diagnostics.append(diagnostic(
+                    block, "LINT-OPEN-ERR" if active else "LINT-OPEN-WARN",
+                    "Unresolved Open block in an active document." if active else "Unresolved Open block.",
+                    "Resolve the open item before activating the document.",
+                    "ERROR" if active else "WARN",
+                ))
+            if block.kind not in {"Rule", "Invariant", "Exception", "Procedure"}:
+                continue
+            text = TOKEN.sub(lambda match: blank(match.group()), block.visible)
+            for match in LOWER_MODALITY.finditer(text):
+                line = block.line + text.count("\n", 0, match.start())
+                workspace.diagnostics.append(Diagnostic(
+                    "WARN", "LINT-MODAL-WARN", block.path, line, block.anchor, match.group(),
+                    "Lowercase modality in a normative block is ambiguous.",
+                    "Review the wording and choose the intended uppercase modality.",
+                ))
+
+
 def build_coverage(workspace: Workspace) -> dict[Block, list[Block]]:
     coverage = {
         block: [] for document in workspace.documents.values() for block in document.blocks
@@ -559,8 +612,175 @@ def build_coverage(workspace: Workspace) -> dict[Block, list[Block]]:
     return coverage
 
 
+def tighter_lower(first: Bound | None, second: Bound | None) -> Bound | None:
+    if first is None:
+        return second
+    if second is None:
+        return first
+    if second.value > first.value or (second.value == first.value and not second.inclusive):
+        return second
+    return first
+
+
+def tighter_upper(first: Bound | None, second: Bound | None) -> Bound | None:
+    if first is None:
+        return second
+    if second is None:
+        return first
+    if second.value < first.value or (second.value == first.value and not second.inclusive):
+        return second
+    return first
+
+
+def interval_nonempty(interval: Interval) -> bool:
+    if interval.lower is None or interval.upper is None:
+        return True
+    return interval.lower.value < interval.upper.value or (
+        interval.lower.value == interval.upper.value
+        and interval.lower.inclusive
+        and interval.upper.inclusive
+    )
+
+
+def parse_interval(condition: str, suffix: str) -> Interval | None:
+    lower = upper = None
+    for comparison in re.split(r"[ \t]+and[ \t]+", condition):
+        match = TABLE_COMPARISON.fullmatch(comparison.strip())
+        if not match or match.group(3) != suffix:
+            return None
+        operation, number = match.group(1), Decimal(match.group(2))
+        if operation in {">", ">=", "=="}:
+            lower = tighter_lower(lower, Bound(number, operation != ">"))
+        if operation in {"<", "<=", "=="}:
+            upper = tighter_upper(upper, Bound(number, operation != "<"))
+    return Interval(lower, upper)
+
+
+def table_cells(line: str) -> list[str] | None:
+    match = re.fullmatch(r"  \|(.*)\|[ \t]*", line)
+    if not match:
+        return None
+    cells = [cell.strip() for cell in match.group(1).split("|")]
+    return cells if len(cells) == 2 else None
+
+
+def table_term_unit(term: Block, allow_formula: bool) -> tuple[bool, str | None]:
+    allowed = {"Unit", "Aliases"} | ({"Formula"} if allow_formula else set())
+    seen: set[str] = set()
+    unit = None
+    for line in term.visible.splitlines()[1:]:
+        attribute = re.match(r"^  ([A-Za-z][A-Za-z0-9-]*):[ \t]*(.*)$", line)
+        if not attribute:
+            continue
+        name, value = attribute.group(1), attribute.group(2).strip()
+        if name not in allowed or name in seen or not value:
+            return False, None
+        seen.add(name)
+        if name == "Unit":
+            unit = value
+    return True, unit
+
+
+def verify_table(
+    workspace: Workspace, check: Block, table: Block, lines: list[str], scope: frozenset[Path],
+) -> Verification:
+    def unknown(reason: str) -> Verification:
+        return Verification(check, "UNKNOWN", f"{reason}; no table verification was performed.")
+
+    given = TABLE_GIVEN.fullmatch(lines[2])
+    then = TABLE_THEN.fullmatch(lines[3])
+    if not given or not then or not table.anchor or not table.header:
+        return unknown("The scenario is outside the supported numeric table model")
+    if any(
+        block.kind == "Amend"
+        for path in scope for block in workspace.documents[path].blocks
+    ):
+        return unknown("Amendments in scope are not supported")
+
+    inputs = field_values(table, "Inputs")
+    outputs = field_values(table, "Outputs")
+    modes = field_values(table, "Match")
+    if len(inputs) != 1 or len(outputs) != 1 or len(modes) > 1:
+        return unknown("The table must have one input, one output, and at most one match mode")
+    input_token = TERM.fullmatch(inputs[0].strip())
+    output_token = TERM.fullmatch(outputs[0].strip())
+    mode = modes[0].strip() if modes else "unique"
+    if not input_token or not output_token or mode not in {"unique", "first-match"}:
+        return unknown("The table's input, output, or match mode is unsupported")
+    input_terms = workspace.resolve(table.path, "term", input_token.group(1))
+    output_terms = workspace.resolve(table.path, "term", output_token.group(1))
+    if (
+        len(input_terms) != 1 or len(output_terms) != 1 or input_terms == output_terms
+        or workspace.resolve(check.path, "term", given.group(1)) != input_terms
+        or workspace.resolve(check.path, "term", then.group(1)) != output_terms
+    ):
+        return unknown("The table and scenario must resolve to the same distinct input and output terms")
+    input_supported, input_unit = table_term_unit(input_terms[0], allow_formula=True)
+    output_supported, output_unit = table_term_unit(output_terms[0], allow_formula=False)
+    input_suffix, output_suffix = given.group(3), then.group(3)
+    if (
+        not input_supported or not output_supported
+        or (input_suffix == "%" and input_unit != "percent")
+        or (output_suffix == "%" and output_unit != "percent")
+    ):
+        return unknown("The term definitions or units are unsupported")
+
+    rows = []
+    for line in table.visible.splitlines()[1:]:
+        if re.fullmatch(r"  (?:Match|Inputs|Outputs):[ \t]*.*", line) and not rows:
+            continue
+        cells = table_cells(line)
+        if cells is None:
+            return unknown("The table contains unsupported attributes or rows")
+        rows.append(cells)
+    if len(rows) < 3 or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in rows[1]):
+        return unknown("The table requires a two-column header, separator, and data row")
+    header_input = TERM.fullmatch(rows[0][0])
+    header_output = TERM.fullmatch(rows[0][1])
+    if (
+        not header_input or not header_output
+        or workspace.resolve(table.path, "term", header_input.group(1)) != input_terms
+        or workspace.resolve(table.path, "term", header_output.group(1)) != output_terms
+    ):
+        return unknown("The table headers must identify its input and output terms")
+
+    parsed_rows: list[tuple[Interval, Decimal]] = []
+    for index, (condition, output) in enumerate(rows[2:], 1):
+        interval = parse_interval(condition, input_suffix)
+        quantity = QUANTITY.fullmatch(output)
+        if not interval or not quantity or quantity.group(2) != output_suffix:
+            return unknown(f"Table row {index} contains an unsupported condition, output, or unit")
+        if not interval_nonempty(interval):
+            return unknown(f"Table row {index} has an empty condition")
+        parsed_rows.append((interval, Decimal(quantity.group(1))))
+
+    if mode == "unique":
+        for index, (interval, _) in enumerate(parsed_rows):
+            for other_index in range(index + 1, len(parsed_rows)):
+                other = parsed_rows[other_index][0]
+                intersection = Interval(
+                    tighter_lower(interval.lower, other.lower),
+                    tighter_upper(interval.upper, other.upper),
+                )
+                if interval_nonempty(intersection):
+                    return unknown(f"Unique table rows {index + 1} and {other_index + 1} overlap")
+
+    value = Decimal(given.group(2))
+    matches = [(index, output) for index, (interval, output) in enumerate(parsed_rows, 1) if interval.contains(value)]
+    if not matches:
+        return unknown("No table row matches the supplied input")
+    row, actual = matches[0]
+    expected = Decimal(then.group(2))
+    status = "PASS" if actual == expected else "FAIL"
+    detail = (
+        f"Table [{table.anchor}] ({mode}): {value}{input_suffix} matched row {row} "
+        f"and produced {actual}{output_suffix}; expected {expected}{output_suffix}."
+    )
+    return Verification(check, status, detail)
+
+
 def verify_check(workspace: Workspace, check: Block) -> Verification:
-    unknown = "Outside the supported single-rule decimal model; no verification was performed."
+    unknown = "Outside the supported numeric models; no verification was performed."
     scope = workspace.scopes[workspace.entry] | workspace.scopes[check.path]
     if any(
         item.severity == "ERROR" and item.path in scope
@@ -571,12 +791,14 @@ def verify_check(workspace: Workspace, check: Block) -> Verification:
     references = verifies(check)
     if not check.anchor or len(lines) != 4 or references is None or len(references) != 1:
         return Verification(check, "UNKNOWN", unknown)
+    targets = workspace.resolve(check.path, "id", references[0])
+    if len(targets) != 1:
+        return Verification(check, "UNKNOWN", unknown)
+    if targets[0].kind == "Table":
+        return verify_table(workspace, check, targets[0], lines, scope)
     given = NUMERIC_GIVEN.fullmatch(lines[2])
     then = NUMERIC_THEN.fullmatch(lines[3])
-    if not given or not then or then.group(1) != references[0]:
-        return Verification(check, "UNKNOWN", unknown)
-    targets = workspace.resolve(check.path, "id", references[0])
-    if len(targets) != 1 or targets[0].kind != "Rule":
+    if targets[0].kind != "Rule" or not given or not then or then.group(1) != references[0]:
         return Verification(check, "UNKNOWN", unknown)
     rule = targets[0]
     scope_blocks = [
@@ -617,10 +839,80 @@ def verify_check(workspace: Workspace, check: Block) -> Verification:
     return Verification(check, status, detail)
 
 
-def check_file(entry: Path) -> Report:
-    entry = entry.resolve()
-    sources = collect_closure(entry)
-    diagnostics: list[Diagnostic] = []
+def verify_invariant(workspace: Workspace, invariant: Block) -> Verification:
+    unknown = "Outside the supported closed-range invariant model; no proof was performed."
+    scope = workspace.scopes[workspace.entry] | workspace.scopes[invariant.path]
+    if any(item.severity == "ERROR" and item.path in scope for item in workspace.diagnostics):
+        return Verification(invariant, "UNKNOWN", "Input has errors; no proof was performed.")
+    if len(scope) != 1 or invariant.path != workspace.entry:
+        return Verification(invariant, "UNKNOWN", unknown)
+    document = workspace.documents[invariant.path]
+    if any(key in document.source.metadata for key in ("imports", "profile", "precedence")):
+        return Verification(invariant, "UNKNOWN", unknown)
+    allowed = {"Frontmatter", "Raw", "Heading", "Note", "Define", "Actor", "Check", "Target", "Invariant"}
+    blocks = document.blocks
+    if (
+        not invariant.anchor or len(invariant.visible.splitlines()) != 1
+        or sum(block.kind == "Invariant" for block in blocks) != 1
+        or sum(block.kind == "Define" for block in blocks) != 1
+        or any(block.kind not in allowed for block in blocks)
+    ):
+        return Verification(invariant, "UNKNOWN", unknown)
+    expression = NUMERIC_INVARIANT.fullmatch(invariant.header)
+    if not expression:
+        return Verification(invariant, "UNKNOWN", unknown)
+    terms = workspace.resolve(invariant.path, "term", expression.group(1))
+    if len(terms) != 1:
+        return Verification(invariant, "UNKNOWN", unknown)
+    seen: set[str] = set()
+    for line in terms[0].visible.splitlines()[1:]:
+        attribute = re.match(r"^  ([A-Za-z][A-Za-z0-9-]*):[ \t]*(.*)$", line)
+        if attribute:
+            name, value = attribute.group(1), attribute.group(2).strip()
+            if name not in {"Range", "Unit", "Aliases"} or name in seen or not value:
+                return Verification(invariant, "UNKNOWN", unknown)
+            seen.add(name)
+    ranges = field_values(terms[0], "Range")
+    bounds = CLOSED_RANGE.fullmatch(ranges[0].strip()) if len(ranges) == 1 else None
+    if not bounds:
+        return Verification(invariant, "UNKNOWN", unknown)
+    lower, upper = Decimal(bounds.group(1)), Decimal(bounds.group(2))
+    if lower > upper:
+        return Verification(invariant, "UNKNOWN", "The declared range is empty; no proof was performed.")
+    operation, limit = expression.group(2), Decimal(expression.group(3))
+    counterexample: Decimal | None = None
+    if operation == "<" and upper >= limit:
+        counterexample = upper
+    elif operation == "<=" and upper > limit:
+        counterexample = upper
+    elif operation == ">" and lower <= limit:
+        counterexample = lower
+    elif operation == ">=" and lower < limit:
+        counterexample = lower
+    elif operation == "==":
+        if lower != limit:
+            counterexample = lower
+        elif upper != limit:
+            counterexample = upper
+    elif operation == "!=" and lower <= limit <= upper:
+        counterexample = limit
+    model = f"Closed decimal model [[{expression.group(1)}]] in [{lower}, {upper}]"
+    if counterexample is None:
+        return Verification(invariant, "PROVED", f"{model}: every value satisfies {operation} {limit}.")
+    satisfies = {
+        "<": counterexample < limit,
+        "<=": counterexample <= limit,
+        "==": counterexample == limit,
+        "!=": counterexample != limit,
+        ">=": counterexample >= limit,
+        ">": counterexample > limit,
+    }[operation]
+    if not lower <= counterexample <= upper or satisfies:
+        return Verification(invariant, "UNKNOWN", "The proposed counterexample could not be reproduced.")
+    return Verification(invariant, "VIOLATED", f"{model}: counterexample {counterexample} violates {operation} {limit}.")
+
+
+def parse_sources(sources: dict[Path, Document], diagnostics: list[Diagnostic]) -> dict[Path, ParsedDocument]:
     declared = {path: declared_schemes(document, sources) for path, document in sources.items()}
     known = {}
     for schemes in declared.values():
@@ -635,18 +927,42 @@ def check_file(entry: Path) -> Report:
         levels = {level for scheme in schemes.values() for level in scheme.levels}
         documents[path] = parse_document(source, levels, diagnostics)
         validate_document(documents[path], diagnostics)
+    return documents
+
+
+def link_sources(
+    entry: Path, sources: dict[Path, Document], documents: dict[Path, ParsedDocument],
+    diagnostics: list[Diagnostic],
+) -> Workspace:
     scopes = scopes_for(sources, diagnostics)
     workspace = Workspace(entry, documents, scopes, build_symbols(documents, diagnostics), diagnostics)
     link(workspace)
-    coverage = build_coverage(workspace)
+    return workspace
+
+
+def verify_workspace(workspace: Workspace) -> list[Verification]:
     verification = []
-    for document in documents.values():
+    for document in workspace.documents.values():
         for block in document.blocks:
             if block.kind == "Check":
                 verification.append(verify_check(workspace, block))
             elif block.kind == "Invariant":
-                verification.append(Verification(block, "UNKNOWN", "Invariant proof is not implemented."))
-    return Report(workspace, coverage, verification)
+                verification.append(verify_invariant(workspace, block))
+    return verification
+
+
+def check_sources(entry: Path, sources: dict[Path, Document]) -> Report:
+    diagnostics: list[Diagnostic] = []
+    documents = parse_sources(sources, diagnostics)
+    workspace = link_sources(entry, sources, documents, diagnostics)
+    lint_workspace(workspace)
+    coverage = build_coverage(workspace)
+    return Report(workspace, coverage, verify_workspace(workspace))
+
+
+def check_file(entry: Path) -> Report:
+    entry = entry.resolve()
+    return check_sources(entry, collect_closure(entry))
 
 
 def display_path(path: Path) -> str:
@@ -676,23 +992,83 @@ def print_report(report: Report) -> None:
     for rule, checks in report.coverage.items():
         linked = ", ".join(f"[{display_id(report.workspace, check)}]" for check in checks) or "no Check"
         print(f"  [{display_id(report.workspace, rule)}] -> {linked}")
-    print("\nIndependent verification (bounded decimal model only; not a proof of the document):")
+    print("\nIndependent verification (bounded numeric models only; not a proof of the document):")
     if not report.verification:
         print("  No checks or invariants to evaluate.")
     for result in report.verification:
         print(f"  [{display_id(report.workspace, result.block)}] {result.status}: {result.detail}")
 
 
+def block_record(workspace: Workspace, block: Block) -> dict[str, object]:
+    doc_id = workspace.documents[block.path].source.metadata.get("doc_id")
+    return {
+        "file": display_path(block.path),
+        "line": block.line,
+        "doc_id": doc_id if isinstance(doc_id, str) else None,
+        "anchor": block.anchor,
+        "kind": block.kind,
+    }
+
+
+def json_report(report: Report) -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "entry": display_path(report.workspace.entry),
+        "failed": report.failed,
+        "diagnostics": [
+            {
+                "severity": item.severity, "code": item.code, "file": display_path(item.path),
+                "line": item.line, "anchor": item.anchor, "span": item.span,
+                "message": item.message, "fix": item.fix,
+            }
+            for item in report.workspace.diagnostics
+        ],
+        "coverage": [
+            {
+                **block_record(report.workspace, rule),
+                "checks": [block_record(report.workspace, check) for check in checks],
+            }
+            for rule, checks in report.coverage.items()
+        ],
+        "verification": [
+            {**block_record(report.workspace, result.block), "status": result.status, "detail": result.detail}
+            for result in report.verification
+        ],
+    }
+
+
+def json_input_error(entry: Path, exc: Exception) -> dict[str, object]:
+    path = display_path(entry)
+    return {
+        "schema_version": 1,
+        "entry": path,
+        "failed": True,
+        "diagnostics": [{
+            "severity": "ERROR", "code": "PARSE-SYNTAX-ERR", "file": path,
+            "line": None, "anchor": None, "span": "", "message": str(exc), "fix": "",
+        }],
+        "coverage": [],
+        "verification": [],
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--format", choices=("text", "json"), default="text", help="Output format (default: text)")
     parser.add_argument("document", type=Path, help="Local Norma Markdown entry document")
     args = parser.parse_args()
     try:
         report = check_file(args.document)
     except (OSError, UnicodeError, ValueError, yaml.YAMLError) as exc:
-        print(f"[ERROR] PARSE-SYNTAX-ERR: {exc}", file=sys.stderr)
+        if args.format == "json":
+            print(json.dumps(json_input_error(args.document, exc), ensure_ascii=False, indent=2))
+        else:
+            print(f"[ERROR] PARSE-SYNTAX-ERR: {exc}", file=sys.stderr)
         return 1
-    print_report(report)
+    if args.format == "json":
+        print(json.dumps(json_report(report), ensure_ascii=False, indent=2))
+    else:
+        print_report(report)
     return 1 if report.failed else 0
 
 

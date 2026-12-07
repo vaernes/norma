@@ -63,6 +63,21 @@ Define: [[Monthly Uptime]]
   | >= 99.0% and < 99.9% | 10% |
   | < 99.0% | 25% |
 
+[SLA-TBL-T1] Check: Target uptime receives no credit
+  Verifies: [#SLA-TBL-01]
+  Given [[Monthly Uptime]] = 99.9%
+  Then [[Service Credit]] = 0%
+
+[SLA-TBL-T2] Check: Lower middle-tier boundary receives a 10% credit
+  Verifies: [#SLA-TBL-01]
+  Given [[Monthly Uptime]] = 99.0%
+  Then [[Service Credit]] = 10%
+
+[SLA-TBL-T3] Check: Below the middle tier receives a 25% credit
+  Verifies: [#SLA-TBL-01]
+  Given [[Monthly Uptime]] = 98.9%
+  Then [[Service Credit]] = 25%
+
 [SLA-01-V1] On-Violation: [#SLA-01]
   Cure-Window: 15 [[Business Days]]
   [@Provider] MUST notify [@Customer] of the [[Service Credit]] specified in [#SLA-TBL-01] within 15 [[Business Days]] and apply it to the next invoice.

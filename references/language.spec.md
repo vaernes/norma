@@ -448,7 +448,9 @@ Domain conventions live in reusable plain-text `Profile:` files rather than expa
 * `Sanitization: omit`: Removes over-classified blocks completely and runs a post-omission link check. Halts with `EMIT-DANGLING-ERR` if any surviving text still references an omitted `[#ID]` or `[[Term]]` (preventing metadata leakage).
 * **Mandatory Provenance:** Every emitted normative statement MUST cite its upstream `[ID]` in `build/provenance.md` and pass independent fidelity and clearance checks. A citation or AI self-check alone is insufficient; unsupported or unverified output MUST NOT be published.
 
-These are proposed requirements. The sanitizer, provenance checker, and trusted authorization workflow are not implemented.
+These are proposed requirements. The full sanitizer, provenance checker, and
+trusted authorization workflow are not implemented. The bounded offline
+preview records limited provenance but does not establish clearance.
 
 ---
 

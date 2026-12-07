@@ -1,17 +1,19 @@
 ---
 name: norma
-description: Author and maintain Norma specifications, systems engineering documents, contracts, and policies. Use for .norma.md files, local Assay preflight, or the proposed Assay and Norma Folio contracts.
+description: Author and review systems engineering specifications and designs, especially SSS and SSDD in an ISO/IEC 12207 lifecycle context. Use for Norma .norma.md files, requirements traceability, local Assay tools, and the proposed Assay and Norma Folio contracts. Profiles also support contracts and policies.
 compatibility: "Local preflight and the offline checker require Python 3.10 or later and PyYAML; authoring uses plain Markdown."
 ---
 
 # Norma
 
-Help author and maintain plain-text Norma specifications. Systems engineering
-is the primary use case; profiles adapt the language to other domains.
+Help author and maintain plain-text Norma specifications, primarily
+system/subsystem specifications (SSS) and system/subsystem design descriptions
+(SSDD). Profiles adapt the language to other domains.
 The only complete executable Assay stage is the local Stage 0 preflight
 check. A separate offline checker implements limited authoring diagnostics,
-reference linking, coverage, and a bounded numeric verification subset. The
-full Assay stages, runner, emission, and Norma Folio remain proposed contracts.
+reference linking, coverage, and a bounded numeric verification subset. A
+local runner supports a narrower end-to-end Markdown preview. The full Assay
+stages, trusted runner, emission, and Norma Folio remain proposed contracts.
 
 ## Resources
 
@@ -20,6 +22,8 @@ the user's workspace. Read only the resources needed for the task:
 
 - [Language specification](references/language.spec.md): syntax, diagnostics,
   serialization, and the proposed editor contract.
+- [Systems engineering guide](references/systems-engineering.md): SSS and SSDD
+  authoring, traceability, standards context, and linked examples.
 - [Profiles](assets/profiles/) and [glossaries](assets/glossary/): reusable
   domain and illustrative classification definitions.
 - [Examples](assets/examples/): fictional documents illustrating the language.
@@ -27,6 +31,8 @@ the user's workspace. Read only the resources needed for the task:
   [contract](references/preflight.tool.md), and
   [Python requirements](requirements.txt).
 - [Offline checker](scripts/check.py); see its usage and limits below.
+- [Bounded offline runner](scripts/assay.py) and its
+  [example](assets/examples/offline-numeric.norma.md).
 - [Orchestrator](references/orchestrator.md) and proposed
   [parse](references/parse.tool.md), [link](references/link.tool.md),
   [lint](references/lint.tool.md), [verify](references/verify.tool.md), and
@@ -42,6 +48,8 @@ asset directories or update those paths.
 1. Establish the document's purpose, domain, and desired output. Consult the
    language specification and any applicable profile; use an organization's
    own classification scheme when required, not the fictional examples.
+   For systems engineering, especially SSS or SSDD work, follow the
+   [systems engineering guide](references/systems-engineering.md).
 2. Keep narrative context as Markdown. Promote obligations to anchored
    `Rule:`, `Invariant:`, `Exception:`, or `On-Violation:` blocks; use
    `State:`, `Procedure:`, `Table:`, and governance blocks where appropriate.
@@ -66,12 +74,15 @@ Use the installed skill's Python environment, for example on Linux or macOS:
 
 Use an equivalent command on other platforms. The checker reads local files
 and prints diagnostics and traceability without writing build artifacts.
+Pass `--format json` for machine-readable diagnostics, coverage, and results.
 Report `UNKNOWN` or `FAIL` rather than claiming verification; either causes exit
-code 1, as do structural or linking errors. A `PASS` applies only to the
-bounded numeric model, not to the document or a real system. That model
-supports one one-line `[@Actor] MUST [[Term]] <comparison> decimal` rule and
-a single `Given`/`Then` scenario; qualifiers and invariant proofs are
-`UNKNOWN`.
+code 1, as do structural or linking errors and `VIOLATED` invariants. A `PASS`
+or `PROVED` applies only to its bounded numeric model, not to the document or
+a real system. Supported models include a one-line numeric rule, a one-input,
+one-output numeric table, and a single numeric invariant over an explicit
+closed `Range: [minimum, maximum]`. A table-only result does not verify other
+rules or invariants; unsupported conditions, ambiguous matches, and unsupported
+proofs are `UNKNOWN`.
 
 ## Run local preflight
 
@@ -91,6 +102,26 @@ missing dependencies or execution errors instead of claiming the check ran.
 The script writes and overwrites `build/preflight-manifest.md` and
 `build/diagnostics.md` in the current working directory; preserve existing
 outputs if necessary. Check the exit status, manifest verdict, and diagnostics.
+
+## Run the bounded offline pipeline
+
+For the supported subset, use a **new** output directory under a private parent:
+
+```bash
+OUTPUT_PARENT="$(mktemp -d)"
+"$SKILL_DIR/.venv/bin/python" "$SKILL_DIR/scripts/assay.py" \
+  path/to/document.norma.md --output-dir "$OUTPUT_PARENT/run"
+```
+
+Use `--through preflight|parse|link|lint|verify|emit` to stop early. Later
+stages support one document and either one numeric rule with a supported
+`Check:` or one numeric invariant proved over a closed range. Imports, profiles,
+classification schemes, and other complex constructs stop the pipeline. The
+emitter supports one Markdown `Target:` with `Include: rules` or
+`Include: invariants` matching the source and a simple `dist/` filename.
+Artifacts under the new output directory may contain sensitive details. The
+output is a local preview, not an authorized or cleared publication. The
+runner cannot determine whether an unmarked document is classified.
 
 ## Security and verification limits
 

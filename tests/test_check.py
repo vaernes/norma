@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -5,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.check import check_file
+from scripts.check import REFERENCE, check_file, field_values, token_list
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +47,51 @@ class OfflineCheckerTests(unittest.TestCase):
             "  Verifies: [#REQ-01]\n"
             f"  Given [[Load]] = {given}\n"
             f"  Then [#REQ-01] is {expected}\n",
+        )
+
+    def table_document(
+        self, *, given="99.9%", expected="0%", match="first-match", rows=None,
+        input_unit="percent", output_unit="percent", extra_table="", extra_check="",
+    ):
+        if rows is None:
+            rows = [
+                (">= 99.9%", "0%"),
+                (">= 99.0% and < 99.9%", "10%"),
+                ("< 99.0%", "25%"),
+            ]
+        match_line = f"  Match: {match}\n" if match is not None else ""
+        input_field = f"  Unit: {input_unit}\n" if input_unit else ""
+        output_field = f"  Unit: {output_unit}\n" if output_unit else ""
+        body = (
+            "Define: [[Uptime]]\n  Assumed observed uptime.\n"
+            f"{input_field}\n"
+            "Define: [[Credit]]\n  Service credit.\n"
+            f"{output_field}\n"
+            "[TABLE-01] Table: Credit tiers\n"
+            f"{match_line}"
+            "  Inputs: [[Uptime]]\n"
+            "  Outputs: [[Credit]]\n"
+            f"{extra_table}"
+            "  | [[Uptime]] | [[Credit]] |\n"
+            "  | :--- | :--- |\n"
+            + "".join(f"  | {condition} | {output} |\n" for condition, output in rows)
+            + "\n"
+            "[CHECK-01] Check: Table mapping\n"
+            "  Verifies: [#TABLE-01]\n"
+            f"  Given [[Uptime]] = {given}\n"
+            f"  Then [[Credit]] = {expected}\n"
+            f"{extra_check}"
+        )
+        return self.document("table.norma.md", "TABLE-TEST", body)
+
+    def invariant_document(self, *, range_value="[0, 100]", operator="<=", bound="100", extra="", qualifier=""):
+        return self.document(
+            "invariant.norma.md", "INVARIANT-TEST",
+            "Define: [[Load]]\n  Input load.\n"
+            f"  Range: {range_value}\n"
+            "  Unit: percent\n\n"
+            f"[INV-01] Invariant: [[Load]] MUST {operator} {bound}\n"
+            f"{qualifier}\n{extra}",
         )
 
     def test_lossless_markdown_and_ignored_code_do_not_create_references(self):
@@ -164,6 +210,44 @@ class OfflineCheckerTests(unittest.TestCase):
         self.assertFalse(any(item.code == "LINK-UNDEF-ERR" for item in report.workspace.diagnostics))
         self.assertTrue(any(item.code == "LINT-UNTESTED-WARN" for item in report.workspace.diagnostics))
 
+    def test_open_blocks_follow_document_status(self):
+        for status, severity, code in (
+            ("active", "ERROR", "LINT-OPEN-ERR"),
+            ("draft", "WARN", "LINT-OPEN-WARN"),
+            ("review", "WARN", "LINT-OPEN-WARN"),
+        ):
+            with self.subTest(status=status):
+                path = self.document("open.md", "OPEN", "[OPEN-01] Open: Confirm threshold.\n", status=status)
+                report = check_file(path)
+                diagnostic = next(item for item in report.workspace.diagnostics if item.code == code)
+                self.assertEqual(diagnostic.severity, severity)
+                self.assertEqual(report.failed, severity == "ERROR")
+
+    def test_invalid_open_document_status_is_reported_without_crashing(self):
+        path = self.document("open.md", "OPEN", "[OPEN-01] Open: Confirm threshold.\n")
+        path.write_text(
+            path.read_text(encoding="utf-8").replace("status: draft", "status: [draft]"),
+            encoding="utf-8",
+        )
+        report = check_file(path)
+        self.assertTrue(any(item.code == "PARSE-SYNTAX-ERR" for item in report.workspace.diagnostics))
+        self.assertTrue(report.failed)
+
+    def test_lowercase_modality_is_warned_only_in_normative_text(self):
+        path = self.document(
+            "modals.md", "MODALS",
+            "Ordinary prose must remain non-binding.\n\n"
+            "Note: This should not be linted.\n\n"
+            "Actor: [@Gateway]\n\n"
+            "[REQ-01] Rule: [@Gateway] MUST record evidence and shall notify operators.\n"
+            "  The literal `will` is an example.\n",
+        )
+        report = check_file(path)
+        warnings = [item for item in report.workspace.diagnostics if item.code == "LINT-MODAL-WARN"]
+        self.assertEqual([item.span for item in warnings], ["shall"])
+        self.assertEqual(warnings[0].anchor, "REQ-01")
+        self.assertIn("review", warnings[0].fix.lower())
+
     def test_unresolved_ambiguous_and_duplicate_references_fail(self):
         self.document("one.md", "ONE", "Define: [[Shared]]\n  One definition.\n")
         self.document("two.md", "TWO", "Define: [[Shared]]\n  Another definition.\n")
@@ -224,6 +308,39 @@ class OfflineCheckerTests(unittest.TestCase):
         self.assertTrue(any(item.code == "LINK-INV-OVERRIDE-ERR" for item in report.workspace.diagnostics))
         self.assertEqual([result.status for result in report.verification], ["UNKNOWN"])
 
+    def test_numeric_invariant_is_proved_or_violated_within_its_closed_range(self):
+        cases = (
+            ("[0, 100]", "<=", "100", "PROVED", None),
+            ("[0, 100]", ">=", "0", "PROVED", None),
+            ("[0, 100]", "<", "100", "VIOLATED", "100"),
+            ("[0, 100]", ">", "0", "VIOLATED", "0"),
+            ("[0, 100]", "!=", "50", "VIOLATED", "50"),
+            ("[5, 5]", "==", "5", "PROVED", None),
+            ("[0, 100]", "!=", "101", "PROVED", None),
+        )
+        for range_value, operator, bound, status, counterexample in cases:
+            with self.subTest(range_value=range_value, operator=operator, bound=bound):
+                report = check_file(self.invariant_document(range_value=range_value, operator=operator, bound=bound))
+                self.assertEqual([result.status for result in report.verification], [status])
+                self.assertEqual(report.failed, status != "PROVED")
+                if counterexample is not None:
+                    self.assertIn(f"counterexample {counterexample}", report.verification[0].detail)
+                self.assertIn("model", report.verification[0].detail.lower())
+
+    def test_unsupported_invariant_models_remain_unknown(self):
+        cases = (
+            {"range_value": "[100, 0]"},
+            {"range_value": "0 to 100"},
+            {"qualifier": "  Scope: Production\n"},
+            {"extra": "Actor: [@Gateway]\n\n[REQ-01] Rule: [@Gateway] MUST [[Load]] <= 100\n"},
+            {"extra": "[INV-02] Invariant: [[Load]] MUST >= 0\n"},
+        )
+        for options in cases:
+            with self.subTest(options=options):
+                report = check_file(self.invariant_document(**options))
+                self.assertTrue(all(result.status == "UNKNOWN" for result in report.verification))
+                self.assertTrue(report.failed)
+
     def test_numeric_verification_uses_exact_decimal_comparisons(self):
         for given, operator, limit, expected, status in (
             ("0.3", "==", "0.30", "satisfied", "PASS"),
@@ -236,6 +353,92 @@ class OfflineCheckerTests(unittest.TestCase):
                 report = check_file(self.numeric_document(given=given, operator=operator, limit=limit, expected=expected))
                 self.assertEqual([result.status for result in report.verification], [status])
                 self.assertEqual(report.failed, status != "PASS")
+
+    def test_sla_example_verifies_only_the_three_table_boundaries(self):
+        report = check_file(ROOT / "assets" / "examples" / "cloud-sla-01.norma.md")
+        self.assertEqual([item for item in report.workspace.diagnostics if item.severity == "ERROR"], [])
+        results = {result.block.anchor: result for result in report.verification}
+        self.assertEqual(
+            {anchor: results[anchor].status for anchor in ("SLA-TBL-T1", "SLA-TBL-T2", "SLA-TBL-T3")},
+            {"SLA-TBL-T1": "PASS", "SLA-TBL-T2": "PASS", "SLA-TBL-T3": "PASS"},
+        )
+        for anchor, observed in (
+            ("SLA-TBL-T1", "99.9% matched row 1 and produced 0%"),
+            ("SLA-TBL-T2", "99.0% matched row 2 and produced 10%"),
+            ("SLA-TBL-T3", "98.9% matched row 3 and produced 25%"),
+        ):
+            self.assertIn(observed, results[anchor].detail)
+        self.assertEqual(results["SLA-01-T1"].status, "UNKNOWN")
+        self.assertEqual(results["SLA-01-T2"].status, "UNKNOWN")
+        self.assertEqual(results["SLA-02"].status, "UNKNOWN")
+        self.assertTrue(report.failed)
+
+    def test_first_match_uses_the_first_matching_row(self):
+        rows = [(">= 0%", "10%"), (">= 50%", "20%")]
+        for expected, status in (("10%", "PASS"), ("20%", "FAIL")):
+            with self.subTest(expected=expected):
+                report = check_file(self.table_document(given="75%", expected=expected, rows=rows))
+                self.assertEqual([result.status for result in report.verification], [status])
+                self.assertEqual(report.failed, status != "PASS")
+
+    def test_unique_match_checks_overlaps_and_inclusive_boundaries(self):
+        rows = [("<= 0%", "10%"), ("> 0%", "20%")]
+        for given, expected in (("0%", "10%"), ("0.00000000000000000000000000001%", "20%")):
+            with self.subTest(given=given):
+                report = check_file(self.table_document(given=given, expected=expected, match=None, rows=rows))
+                self.assertEqual([result.status for result in report.verification], ["PASS"])
+
+        rows = [("< 0%", "10%"), ("> 10%", "20%"), (">= 5%", "30%")]
+        report = check_file(self.table_document(given="-1%", expected="10%", match="unique", rows=rows))
+        self.assertEqual([result.status for result in report.verification], ["UNKNOWN"])
+        self.assertIn("overlap", report.verification[0].detail.lower())
+        self.assertTrue(report.failed)
+
+        rows = [("<= 0%", "10%"), (">= 0%", "20%")]
+        report = check_file(self.table_document(given="0%", expected="10%", match="unique", rows=rows))
+        self.assertEqual([result.status for result in report.verification], ["UNKNOWN"])
+        self.assertIn("overlap", report.verification[0].detail.lower())
+
+    def test_unmatched_and_unsupported_table_cases_are_unknown(self):
+        cases = (
+            {"given": "0%", "rows": [("> 0%", "10%")]},
+            {"match": "collect-all"},
+            {"rows": [(">= 0% or < -1%", "10%")]},
+            {"given": "99.9"},
+            {"input_unit": "seconds"},
+            {"expected": "0"},
+            {"extra_table": "  Scope: Production\n"},
+            {"extra_check": "  And another assertion holds\n"},
+            {"rows": [(">= 0%", "0%"), ("other cases", "10%")]},
+            {"rows": [(">= 10% and < 10%", "0%")]},
+        )
+        for options in cases:
+            with self.subTest(options=options):
+                report = check_file(self.table_document(**options))
+                self.assertEqual([result.status for result in report.verification], ["UNKNOWN"])
+                self.assertTrue(report.failed)
+
+    def test_table_output_formula_is_not_treated_as_an_independent_mapping(self):
+        path = self.table_document()
+        text = path.read_text(encoding="utf-8").replace(
+            "  Service credit.\n", "  Service credit.\n  Formula: 7\n"
+        )
+        path.write_text(text, encoding="utf-8")
+        report = check_file(path)
+        self.assertEqual([result.status for result in report.verification], ["UNKNOWN"])
+
+    def test_table_check_does_not_ignore_amendments_in_entry_scope(self):
+        imported = self.table_document()
+        entry = self.document(
+            "entry.md", "ENTRY",
+            "[AMD-01] Amend: [#TABLE-TEST:TABLE-01]\n"
+            "  Operation: replace\n"
+            "  Content: New table contents.\n",
+            fields=f"imports: [{imported.name}]\n",
+        )
+        report = check_file(entry)
+        self.assertEqual([result.status for result in report.verification], ["UNKNOWN"])
+        self.assertTrue(report.failed)
 
     def test_unsupported_qualifiers_and_scenarios_are_unknown(self):
         path = self.numeric_document(extra_rule="  Scope: Production\n")
@@ -315,6 +518,138 @@ class OfflineCheckerTests(unittest.TestCase):
         self.assertTrue(all(result.status == "UNKNOWN" for result in report.verification))
         self.assertTrue(report.failed)
 
+    def test_sss_and_ssdd_examples_do_not_claim_system_verification(self):
+        examples = ROOT / "assets" / "examples"
+        system_checks = {"CHK-01", "CHK-02", "CHK-03", "CHK-04", "CHK-05"}
+        validator_checks = {"VCHK-01", "VCHK-02", "VCHK-03"}
+        cases = (
+            ("gateway-sss.norma.md", system_checks),
+            ("gateway-ssdd.norma.md", system_checks | validator_checks),
+            ("gateway-validator-sss.norma.md", system_checks | validator_checks),
+            ("gateway-validator-ssdd.norma.md", system_checks | validator_checks),
+        )
+        for name, checks in cases:
+            entry = examples / name
+            with self.subTest(entry=entry.name):
+                report = check_file(entry)
+                self.assertEqual([item for item in report.workspace.diagnostics if item.severity == "ERROR"], [])
+                self.assertEqual(
+                    {result.block.anchor: result.status for result in report.verification},
+                    {anchor: "UNKNOWN" for anchor in checks},
+                )
+                self.assertTrue(report.failed)
+
+    def test_sss_and_ssdd_example_traceability_is_bidirectional_and_matches_tables(self):
+        examples = ROOT / "assets" / "examples"
+        system = (examples / "gateway-sss.norma.md").resolve()
+        validator = (examples / "gateway-validator-sss.norma.md").resolve()
+        cases = (
+            (system, (examples / "gateway-ssdd.norma.md").resolve(),
+             {"REQ-01", "REQ-02", "REQ-03"}, "Cites", system, "Entity"),
+            (validator, (examples / "gateway-validator-ssdd.norma.md").resolve(),
+             {"VREQ-01", "VREQ-02"}, "Refines", system, "Rule"),
+        )
+
+        def resolve_field(workspace, block, name):
+            values = field_values(block, name)
+            self.assertEqual(len(values), 1, f"{block.anchor} needs one {name} field")
+            references = token_list(values[0], REFERENCE)
+            self.assertTrue(references, f"{block.anchor} has an invalid {name} field")
+            targets = set()
+            for reference in references:
+                matches = workspace.resolve(block.path, "id", reference)
+                self.assertEqual(len(matches), 1, reference)
+                targets.add(matches[0])
+            return targets
+
+        def resolve_cell(workspace, path, cell):
+            references = REFERENCE.findall(cell)
+            self.assertTrue(references, cell)
+            targets = set()
+            for reference in references:
+                matches = workspace.resolve(path, "id", reference)
+                self.assertEqual(len(matches), 1, reference)
+                targets.add(matches[0])
+            return targets
+
+        validator_allocation = set()
+        for source, design, expected, source_field, upstream, upstream_kind in cases:
+            with self.subTest(design=design.name):
+                report = check_file(design)
+                workspace = report.workspace
+                requirements = [
+                    block for block in workspace.documents[source].blocks if block.kind == "Rule"
+                ]
+                self.assertEqual({block.anchor for block in requirements}, expected)
+                allocations = {block: set() for block in requirements}
+                origins = {}
+                for requirement in requirements:
+                    targets = resolve_field(workspace, requirement, source_field)
+                    self.assertTrue(all(target.path == upstream and target.kind == upstream_kind for target in targets))
+                    self.assertTrue(report.coverage[requirement], requirement.anchor)
+                    origins[requirement.anchor] = {target.anchor for target in targets}
+
+                components = [block for block in workspace.documents[design].blocks if block.kind == "Entity"]
+                self.assertTrue(components)
+                for component in components:
+                    for target in resolve_field(workspace, component, "Satisfies"):
+                        self.assertIn(target, allocations)
+                        allocations[target].add(component)
+                for requirement, assigned in allocations.items():
+                    self.assertTrue(assigned, requirement.anchor)
+
+                rows = [
+                    line for line in workspace.documents[design].source.data.decode("utf-8").splitlines()
+                    if line.startswith("| [#")
+                ]
+                self.assertEqual(len(rows), len(requirements))
+                seen = set()
+                for row in rows:
+                    self.assertTrue(row.endswith("|"))
+                    cells = [cell.strip() for cell in row[1:-1].split("|")]
+                    self.assertEqual(len(cells), 4, row)
+                    targets = resolve_cell(workspace, design, cells[0])
+                    self.assertEqual(len(targets), 1)
+                    requirement = next(iter(targets))
+                    self.assertIn(requirement, allocations)
+                    self.assertNotIn(requirement, seen)
+                    self.assertEqual(resolve_cell(workspace, design, cells[1]), allocations[requirement])
+                    self.assertEqual(resolve_cell(workspace, design, cells[2]), set(report.coverage[requirement]))
+                    self.assertEqual(cells[3], "Not run")
+                    seen.add(requirement)
+                self.assertEqual(seen, set(requirements))
+
+                qualification_rows = [
+                    line for line in workspace.documents[source].source.data.decode("utf-8").splitlines()
+                    if line.startswith("| [#")
+                ]
+                self.assertEqual(len(qualification_rows), len(requirements))
+                qualified = set()
+                for row in qualification_rows:
+                    self.assertTrue(row.endswith("|"))
+                    cells = [cell.strip() for cell in row[1:-1].split("|")]
+                    self.assertEqual(len(cells), 4, row)
+                    targets = resolve_cell(workspace, source, cells[0])
+                    self.assertEqual(len(targets), 1)
+                    requirement = next(iter(targets))
+                    self.assertIn(requirement, allocations)
+                    self.assertNotIn(requirement, qualified)
+                    self.assertTrue(cells[1], requirement.anchor)
+                    self.assertEqual(resolve_cell(workspace, source, cells[2]), set(report.coverage[requirement]))
+                    self.assertEqual(cells[3], "Not run")
+                    qualified.add(requirement)
+                self.assertEqual(qualified, set(requirements))
+
+                if source == system:
+                    validator_component = next(block for block in components if block.anchor == "DES-VALIDATOR")
+                    validator_allocation = {
+                        requirement.anchor for requirement, assigned in allocations.items()
+                        if validator_component in assigned
+                    }
+                else:
+                    self.assertEqual(origins, {"VREQ-01": {"REQ-02"}, "VREQ-02": {"REQ-01"}})
+                    self.assertEqual(set.union(*origins.values()), validator_allocation)
+
     def test_cli_runs_from_another_workspace_without_writing_files(self):
         path = self.numeric_document()
         before = set(self.workdir.iterdir())
@@ -361,6 +696,110 @@ class OfflineCheckerTests(unittest.TestCase):
         )
         self.assertEqual(failed.returncode, 1)
         self.assertIn("[NUMERIC:CHECK-01] FAIL", failed.stdout)
+
+    def test_json_output_contains_structured_diagnostics_coverage_and_results(self):
+        path = self.numeric_document(given="11")
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--format", "json", str(path)],
+            cwd=self.workdir,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(set(payload), {"schema_version", "entry", "failed", "diagnostics", "coverage", "verification"})
+        self.assertEqual(payload["schema_version"], 1)
+        self.assertEqual(payload["entry"], path.name)
+        self.assertTrue(payload["failed"])
+        self.assertEqual(payload["diagnostics"], [])
+        self.assertEqual(payload["coverage"][0]["anchor"], "REQ-01")
+        self.assertEqual(payload["coverage"][0]["checks"][0]["anchor"], "CHECK-01")
+        self.assertEqual(payload["verification"][0]["status"], "FAIL")
+        self.assertEqual(payload["verification"][0]["file"], path.name)
+        self.assertIsInstance(payload["verification"][0]["line"], int)
+        self.assertEqual(
+            set(payload["verification"][0]),
+            {"file", "line", "doc_id", "anchor", "kind", "status", "detail"},
+        )
+        self.assertEqual(result.stderr, "")
+
+    def test_json_diagnostics_include_exact_source_location(self):
+        path = self.numeric_document()
+        text = path.read_text(encoding="utf-8").replace(
+            "[REQ-01] Rule: [@Gateway] MUST [[Load]] <= 10",
+            '[REQ-01] Rule: "Missing actor and modality"',
+        )
+        path.write_text(text, encoding="utf-8")
+        line = next(i for i, value in enumerate(text.splitlines(), 1) if value.startswith("[REQ-01]"))
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--format", "json", str(path)],
+            cwd=self.workdir,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        diagnostic = next(item for item in payload["diagnostics"] if item["code"] == "PARSE-ACTOR-ERR")
+        self.assertEqual(
+            set(diagnostic), {"severity", "code", "file", "line", "anchor", "span", "message", "fix"}
+        )
+        self.assertEqual(diagnostic["file"], path.name)
+        self.assertEqual(diagnostic["line"], line)
+        self.assertEqual(diagnostic["anchor"], "REQ-01")
+        self.assertEqual(diagnostic["span"], '[REQ-01] Rule: "Missing actor and modality"')
+        self.assertEqual(payload["verification"][0]["status"], "UNKNOWN")
+
+    def test_json_output_covers_success_unknown_and_input_errors(self):
+        for options, status, exit_code in (
+            ({}, "PASS", 0),
+            ({"extra_rule": "  Scope: Production\n"}, "UNKNOWN", 1),
+        ):
+            with self.subTest(status=status):
+                path = self.numeric_document(**options)
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT), "--format", "json", str(path)],
+                    cwd=self.workdir,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, exit_code, result.stdout + result.stderr)
+                payload = json.loads(result.stdout)
+                self.assertEqual(payload["failed"], exit_code != 0)
+                self.assertEqual(payload["verification"][0]["status"], status)
+        missing = subprocess.run(
+            [sys.executable, str(SCRIPT), "--format", "json", str(self.workdir / "missing.md")],
+            cwd=self.workdir,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(missing.returncode, 1)
+        payload = json.loads(missing.stdout)
+        self.assertTrue(payload["failed"])
+        self.assertEqual(payload["diagnostics"][0]["code"], "PARSE-SYNTAX-ERR")
+        self.assertIsNone(payload["diagnostics"][0]["line"])
+        self.assertEqual(payload["coverage"], [])
+        self.assertEqual(payload["verification"], [])
+        self.assertEqual(missing.stderr, "")
+
+    def test_json_reports_a_scoped_invariant_proof(self):
+        path = self.invariant_document()
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--format", "json", str(path)],
+            cwd=self.workdir,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["failed"])
+        self.assertEqual(payload["verification"][0]["kind"], "Invariant")
+        self.assertEqual(payload["verification"][0]["status"], "PROVED")
+        self.assertIn("model", payload["verification"][0]["detail"].lower())
 
 
 if __name__ == "__main__":

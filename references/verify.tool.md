@@ -10,7 +10,7 @@ governs: references/language.spec.md#5.5,5.16,9.4
 # Assay Tool Specification: Stage 4 Oracle and Invariant Verification
 
 ## Purpose
-Evaluate supported `Check:` scenarios and verify invariants only within an explicitly defined model and scope. AI may suggest models, derivations, and counterexamples, but its output is untrusted. This stage and its independent checker are not implemented.
+Evaluate supported `Check:` scenarios and verify invariants only within an explicitly defined model and scope. AI may suggest models, derivations, and counterexamples, but its output is untrusted. The full stage and independent checker are not implemented; the offline checker and runner evaluate bounded numeric scenarios and closed-range invariant models only.
 
 ## Inputs
 1. `build/linked-model.md`, `build/symbol-table.md`, and `build/dep-graph.md` from Stage 2.
@@ -39,4 +39,4 @@ Evaluate supported `Check:` scenarios and verify invariants only within an expli
 
 ## Exit Gate
 - **PASS:** The complete source inventory is accounted for, every applicable `Check:` is independently `PASS`, every applicable invariant is independently `PROVED` within its declared scope, and no `UNKNOWN` or error remains.
-- **FAIL:** Halt on `FAIL`, `VIOLATED`, `UNKNOWN`, missing evidence, or an unavailable checker. No passing Stage 4 implementation currently exists.
+- **FAIL:** Halt on `FAIL`, `VIOLATED`, `UNKNOWN`, missing evidence, or an unavailable checker. No passing full Stage 4 implementation currently exists.

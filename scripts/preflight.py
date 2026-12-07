@@ -480,13 +480,11 @@ def assess_sources(entry: Path, active_runtime: str, repo_root: Path) -> Assessm
     return Assessment(MappingProxyType(documents), high_water, tuple(diagnostics), required_runtime)
 
 
-def run_preflight(entry: Path, active_runtime: str, repo_root: Path, build_dir: Path) -> int:
-    assessment = assess_sources(entry, active_runtime, repo_root)
+def render_manifest(assessment: Assessment, entry: Path, active_runtime: str, repo_root: Path) -> str:
     documents = assessment.documents
     high_water = assessment.high_water
-    diagnostics = assessment.diagnostics
     required_runtime = assessment.required_runtime
-    verdict = "PASS" if not diagnostics else "FAIL"
+    verdict = "PASS" if not assessment.diagnostics else "FAIL"
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     manifest_lines = [
         "# Assay Stage 0 Preflight Manifest",
@@ -510,8 +508,18 @@ def run_preflight(entry: Path, active_runtime: str, repo_root: Path, build_dir: 
     for document in documents.values():
         digest = hashlib.sha256(document.data).hexdigest()
         manifest_lines.append(f"| `{os.path.relpath(document.path, repo_root)}` | `{digest}` |")
+    return "\n".join(manifest_lines) + "\n"
 
-    (build_dir / "preflight-manifest.md").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+
+def run_preflight(entry: Path, active_runtime: str, repo_root: Path, build_dir: Path) -> int:
+    assessment = assess_sources(entry, active_runtime, repo_root)
+    high_water = assessment.high_water
+    diagnostics = assessment.diagnostics
+    required_runtime = assessment.required_runtime
+    verdict = "PASS" if not diagnostics else "FAIL"
+    (build_dir / "preflight-manifest.md").write_text(
+        render_manifest(assessment, entry, active_runtime, repo_root), encoding="utf-8"
+    )
     diag_header = "# Assay Diagnostics\n\n"
     if diagnostics:
         unique_diags = list(dict.fromkeys(diagnostics))
