@@ -494,3 +494,7 @@ verified deployments, approved policies, or legal advice.
 | [scripts/](scripts/) | Stage 0 preflight, partial checker, and bounded offline runner |
 | [requirements.txt](requirements.txt) | Preflight's Python dependency |
 | [tests/](tests/) | Preflight and example conformance tests |
+
+## License
+
+Norma is licensed under the [Apache License 2.0](LICENSE).

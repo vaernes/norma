@@ -1,6 +1,7 @@
 ---
 name: norma
 description: Author and review systems engineering specifications and designs, especially SSS and SSDD in an ISO/IEC 12207 lifecycle context. Use for Norma .norma.md files, requirements traceability, local Assay tools, and the proposed Assay and Norma Folio contracts. Profiles also support contracts and policies.
+license: Apache-2.0
 compatibility: "Local preflight, the offline checker, and the bounded runner require Python 3.10 or later and PyYAML; authoring uses plain Markdown."
 ---
 
