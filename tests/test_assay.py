@@ -117,6 +117,76 @@ class OfflineAssayTests(unittest.TestCase):
         if os.name != "nt":
             self.assertEqual(output.stat().st_mode & 0o077, 0)
 
+    def test_independent_rules_produce_a_verified_preview_and_provenance(self):
+        source = self.document(extra=(
+            "Define: [[Latency]]\n  Response time.\n  Unit: ms\n\n"
+            "[REQ-02] Rule: [@Gateway] MUST [[Latency]] <= 250\n\n"
+            "[CHECK-02] Check: Latency boundary\n  Verifies: [#REQ-02]\n"
+            "  Given [[Latency]] = 250\n  Then [#REQ-02] is satisfied\n\n"
+            "[CHECK-03] Check: Above load bound\n  Verifies: [#REQ-01]\n"
+            "  Given [[Load]] = 11\n  Then [#REQ-01] is violated\n\n"
+        ))
+        output = self.workdir / "multi"
+        result = self.invoke(source, output)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        build = output / "build"
+        self.assertIn("Rule coverage: 2/2", (build / "lint-report.md").read_text(encoding="utf-8"))
+        trace = (build / "verification-trace.md").read_text(encoding="utf-8")
+        self.assertIn("[REQ-01] checks: [CHECK-01], [CHECK-03]", trace)
+        self.assertIn("[REQ-02] checks: [CHECK-02]", trace)
+        for anchor in ("CHECK-01", "CHECK-02", "CHECK-03"):
+            self.assertIn(f"[{anchor}] PASS", trace)
+        preview = (output / "dist" / "requirements.md").read_text(encoding="utf-8")
+        self.assertLess(preview.index("## REQ-01"), preview.index("## REQ-02"))
+        self.assertIn("Gateway MUST Load <= 10", preview)
+        self.assertIn("Gateway MUST Latency <= 250", preview)
+        provenance = (build / "provenance.md").read_text(encoding="utf-8")
+        self.assertIn("[REQ-01]", provenance)
+        self.assertIn("[REQ-02]", provenance)
+        self.assertIn(hashlib.sha256(preview.encode("utf-8")).hexdigest(), provenance)
+
+    def test_each_rule_requires_passing_supported_checks(self):
+        second_rule = (
+            "Define: [[Latency]]\n  Response time.\n  Unit: ms\n\n"
+            "[REQ-02] Rule: [@Gateway] MUST [[Latency]] <= 250\n\n"
+        )
+        for name, check_text in (
+            ("missing", ""),
+            ("failure", "[CHECK-02] Check: Too slow\n  Verifies: [#REQ-02]\n"
+             "  Given [[Latency]] = 251\n  Then [#REQ-02] is satisfied\n\n"),
+            ("unknown", "[CHECK-02] Check: Unsupported\n  Verifies: [#REQ-02]\n"
+             "  Given [[Latency]] = 250\n  When running\n  Then [#REQ-02] is satisfied\n\n"),
+            ("wrong-reference", "[CHECK-02] Check: Wrong target\n  Verifies: [#REQ-02]\n"
+             "  Given [[Latency]] = 250\n  Then [#REQ-01] is satisfied\n\n"),
+        ):
+            with self.subTest(case=name):
+                source = self.document(extra=second_rule + check_text)
+                output = self.workdir / name
+                result = self.invoke(source, output)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertFalse((output / "dist").exists())
+                diagnostics = (output / "build" / "diagnostics.md").read_text(encoding="utf-8")
+                self.assertIn("VER-ORACLE-ERR" if name == "failure" else "VER-UNKNOWN-ERR", diagnostics)
+
+    def test_interacting_rules_and_duplicate_ids_stop_before_emission(self):
+        for name, extra in (
+            ("same-term", "[REQ-02] Rule: [@Gateway] MUST [[Load]] >= 0\n\n"),
+            ("alias", "Define: [[Latency]]\n  Aliases: [[Delay]]\n\n"
+             "[REQ-02] Rule: [@Gateway] MUST [[Latency]] <= 250\n\n"
+             "[REQ-03] Rule: [@Gateway] MUST [[Delay]] >= 0\n\n"),
+            ("invariant", "[INV-01] Invariant: [[Load]] MUST <= 10\n\n"),
+            ("exception", "[EX-01] Exception:\n  Overrides: [#REQ-01]\n  When: maintenance\n\n"),
+            ("duplicate", "[REQ-01] Rule: [@Gateway] MUST [[Load]] >= 0\n\n"),
+        ):
+            with self.subTest(case=name):
+                source = self.document(extra=extra)
+                output = self.workdir / name
+                result = self.invoke(source, output)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertFalse((output / "dist").exists())
+                diagnostics = (output / "build" / "diagnostics.md").read_text(encoding="utf-8")
+                self.assertIn("LINK-CONFLICT-ERR" if name == "duplicate" else "ASSAY-UNSUPPORTED-ERR", diagnostics)
+
     def test_parsed_artifact_preserves_source_bytes(self):
         source = self.document()
         source.write_bytes(source.read_bytes().replace(b"\n", b"\r\n"))

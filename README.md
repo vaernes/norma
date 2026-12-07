@@ -323,8 +323,13 @@ or `is violated`. Numbers are compared exactly as decimals and assumed to
 use the term's unit, if specified; the checker does not convert or validate
 units. The term must not have a fixed `Value:`,
 `Range:`, `Formula:`, or other attributes besides `Unit:` and `Aliases:`.
-The visible entry and check scopes may contain only one rule and no
-invariants, exceptions, amendments, states, procedures, or tables.
+The visible entry and check scopes cannot contain invariants, exceptions,
+amendments, states, procedures, or tables. A single rule may use imports.
+Multiple rules are supported only in one document without imports or profiles:
+every rule must use this numeric form, each must refer to a distinct resolved
+term (including aliases), and no other semantic block types may be present.
+This is syntactic isolation, not proof that the real-world quantities are
+independent.
 
 `PASS` means only that this bounded comparison agrees with the scenario;
 `FAIL` means it disagrees.
@@ -425,11 +430,13 @@ sensitive. Use
 `--through preflight|parse|link|lint|verify|emit` to stop after a stage;
 the default is `emit`.
 
-Parsing requires the compilation envelope. Linking and later stages currently
-support **one document with one single-line numeric rule or invariant**; imports,
-profiles, classification schemes, precedence, tables, exceptions, amendments,
-states, and procedures are unsupported. A rule needs at least one supported
-`Check:`; an invariant must be proved over the closed range described above.
+Parsing requires the compilation envelope. Linking and later stages support
+**one document with independent single-line numeric rules or one numeric
+invariant**; imports, profiles, classification schemes, precedence, tables,
+exceptions, amendments, states, and procedures are unsupported. Each rule
+must use a distinct resolved term and have at least one supported `Check:`;
+every check must pass. An invariant must be proved over the closed range
+described above. The verification trace associates each rule with its checks.
 The emitter accepts one anchored `Target:` with `Format: md`, an `Output:`
 under `dist/`, optional `Sanitization: fail`, and either `Include: rules` or
 `Include: invariants` matching the source. Other target options fail closed.

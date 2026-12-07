@@ -779,6 +779,24 @@ def verify_table(
     return Verification(check, status, detail)
 
 
+def independent_numeric_rules(workspace: Workspace, rules: list[Block]) -> bool:
+    terms: set[Block] = set()
+    for rule in rules:
+        expression = NUMERIC_RULE.fullmatch(rule.header)
+        if not expression or len(rule.visible.splitlines()) != 1:
+            return False
+        actors = workspace.resolve(rule.path, "actor", expression.group(1))
+        resolved = workspace.resolve(rule.path, "term", expression.group(2))
+        if len(actors) != 1 or len(resolved) != 1 or resolved[0] in terms:
+            return False
+        for line in resolved[0].visible.splitlines()[1:]:
+            attribute = re.match(r"^  ([A-Za-z][A-Za-z0-9-]*):", line)
+            if attribute and attribute.group(1) not in {"Unit", "Aliases"}:
+                return False
+        terms.add(resolved[0])
+    return bool(rules)
+
+
 def verify_check(workspace: Workspace, check: Block) -> Verification:
     unknown = "Outside the supported numeric models; no verification was performed."
     scope = workspace.scopes[workspace.entry] | workspace.scopes[check.path]
@@ -806,7 +824,17 @@ def verify_check(workspace: Workspace, check: Block) -> Verification:
     ]
     rules = [block for block in scope_blocks if block.kind == "Rule"]
     unsupported = {"Invariant", "Exception", "Amend", "State", "Procedure", "Table"}
-    if rules != [rule] or any(block.kind in unsupported for block in scope_blocks):
+    if rule not in rules or any(block.kind in unsupported for block in scope_blocks):
+        return Verification(check, "UNKNOWN", unknown)
+    if len(rules) > 1 and (
+        len(scope) != 1
+        or len(workspace.documents) != 1
+        or any(block.kind not in {
+            "Frontmatter", "Raw", "Heading", "Note", "Define", "Actor", "Rule", "Check", "Target",
+        } for block in scope_blocks)
+        or any(key in workspace.documents[rule.path].source.metadata for key in ("imports", "profile", "profiles"))
+        or not independent_numeric_rules(workspace, rules)
+    ):
         return Verification(check, "UNKNOWN", unknown)
     if len(rule.visible.splitlines()) != 1:
         return Verification(check, "UNKNOWN", unknown)

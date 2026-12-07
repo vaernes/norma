@@ -156,8 +156,14 @@ def validate_link_subset(
                 pattern = check.NUMERIC_RULE if block.kind == "Rule" else check.NUMERIC_INVARIANT
                 if len(block.visible.splitlines()) != 1 or not pattern.fullmatch(block.header):
                     add_error(diagnostics, "ASSAY-UNSUPPORTED-ERR", "Only single-line numeric norms are supported.", block.path, block)
-    if len(norms) != 1:
-        add_error(diagnostics, "ASSAY-UNSUPPORTED-ERR", "The offline pipeline requires exactly one numeric rule or invariant.", entry)
+    if not norms or (len(norms) > 1 and (
+        any(norm.kind != "Rule" for norm in norms) or not check.independent_numeric_rules(workspace, norms)
+    )):
+        add_error(
+            diagnostics, "ASSAY-UNSUPPORTED-ERR",
+            "The offline pipeline requires independent numeric rules with distinct terms or one numeric invariant.",
+            entry,
+        )
     return norms
 
 
@@ -225,6 +231,7 @@ def lint_artifact(coverage: dict[check.Block, list[check.Block]], diagnostics: l
 
 def verification_artifact(
     results: list[check.Verification], documents: dict[Path, check.ParsedDocument],
+    coverage: dict[check.Block, list[check.Block]],
 ) -> str:
     lines = [
         "# Partial Offline Verification Trace", "",
@@ -234,6 +241,13 @@ def verification_artifact(
     for path, document in documents.items():
         digest = hashlib.sha256(document.source.data).hexdigest()
         lines.append(f"- `{markdown_cell(check.display_path(path))}`: `{digest}`")
+    lines.extend(["", "## Rule coverage", ""])
+    rules = [(norm, checks) for norm, checks in coverage.items() if norm.kind == "Rule"]
+    if not rules:
+        lines.append("_None._")
+    for norm, checks in rules:
+        labels = ", ".join(f"[{item.anchor or 'DOC'}]" for item in checks) or "none"
+        lines.append(f"- [{norm.anchor}] checks: {labels}")
     checks = [result for result in results if result.block.kind == "Check"]
     invariants = [result for result in results if result.block.kind == "Invariant"]
     lines.extend(["", "## Checks", ""])
@@ -418,9 +432,10 @@ def run(entry: Path, output: Path, through: str, runtime: str) -> int:
         return 0
 
     results = check.verify_workspace(workspace)
-    (build / "verification-trace.md").write_text(verification_artifact(results, documents), encoding="utf-8")
-    if norms[0].kind == "Rule" and (not results or not coverage.get(norms[0])):
-        add_error(diagnostics, "VER-UNKNOWN-ERR", "The rule needs an independently executable Check.", entry, norms[0])
+    (build / "verification-trace.md").write_text(verification_artifact(results, documents, coverage), encoding="utf-8")
+    for norm in norms:
+        if norm.kind == "Rule" and not coverage.get(norm):
+            add_error(diagnostics, "VER-UNKNOWN-ERR", "The rule needs an independently executable Check.", entry, norm)
     if norms[0].kind == "Invariant" and not any(result.block == norms[0] for result in results):
         add_error(diagnostics, "VER-UNKNOWN-ERR", "The invariant needs an independent proof.", entry, norms[0])
     for result in results:
@@ -445,14 +460,25 @@ def run(entry: Path, output: Path, through: str, runtime: str) -> int:
     filename, error = target_filename(targets[0], norms[0].kind) if len(targets) == 1 else (None, "")
     if error:
         add_error(diagnostics, "ASSAY-UNSUPPORTED-ERR", error, entry, targets[0])
-    proof = next((result for result in results if result.block == norms[0]), None)
-    rendered, error = render_norm(norms[0], proof)
-    if error:
-        add_error(diagnostics, "EMIT-PROV-ERR", error, entry, norms[0])
-    if has_errors(diagnostics) or filename is None or rendered is None:
+    parts = []
+    for norm in norms:
+        proof = next((result for result in results if result.block == norm), None)
+        rendered_norm, error = render_norm(norm, proof)
+        if error or rendered_norm is None:
+            add_error(diagnostics, "EMIT-PROV-ERR", error, entry, norm)
+        else:
+            parts.append(rendered_norm)
+    if has_errors(diagnostics) or filename is None:
         write_diagnostics(build, assessment.diagnostics, diagnostics)
         print(f"[Assay offline] Stopped at emit; see {build / 'diagnostics.md'}.", file=sys.stderr)
         return 1
+    rendered = parts[0]
+    if len(parts) > 1:
+        rendered = (
+            "# Offline preview — not cleared for distribution\n\n"
+            "> Checks cover bounded numeric scenarios only, not the document or a real system.\n\n"
+            + "\n".join(part.split("\n\n", 1)[1] for part in parts)
+        )
     source_hash = hashlib.sha256(documents[entry].source.data).hexdigest()
     output_hash = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
     dist = output / "dist"
@@ -460,8 +486,8 @@ def run(entry: Path, output: Path, through: str, runtime: str) -> int:
     (build / "provenance.md").write_text(
         "# Partial Offline Provenance\n\nValid only when the output exists and its hash matches.\n\n"
         f"- Target: [{targets[0].anchor}]\n- Output: `dist/{filename}`\n"
-        f"- Source: [{norms[0].anchor}] at {check.display_path(entry)}:{norms[0].line}\n"
-        f"- Source SHA-256: `{source_hash}`\n- Output SHA-256: `{output_hash}`\n"
+        + "".join(f"- Source: [{norm.anchor}] at {check.display_path(norm.path)}:{norm.line}\n" for norm in norms)
+        + f"- Source SHA-256: `{source_hash}`\n- Output SHA-256: `{output_hash}`\n"
         "- Transformation: deterministic token removal and whitespace normalization.\n"
         "- Scope: bounded models only; no clearance or real-world proof.\n",
         encoding="utf-8",

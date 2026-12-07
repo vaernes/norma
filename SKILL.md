@@ -89,7 +89,7 @@ Pass `--format json` for machine-readable diagnostics, coverage, and results.
 Report `UNKNOWN` or `FAIL` rather than claiming verification; either causes exit
 code 1, as do structural or linking errors and `VIOLATED` invariants. A `PASS`
 or `PROVED` applies only to its bounded numeric model, not to the document or
-a real system. Supported models include a one-line numeric rule, a one-input,
+a real system. Supported models include independent one-line numeric rules, a one-input,
 one-output numeric table, and a single numeric invariant over an explicit
 closed `Range: [minimum, maximum]`. A table-only result does not verify other
 rules or invariants; unsupported conditions, ambiguous matches, and unsupported
@@ -126,8 +126,10 @@ OUTPUT_PARENT="$(mktemp -d)"
 ```
 
 Use `--through preflight|parse|link|lint|verify|emit` to stop early. Later
-stages support one document and either one numeric rule with a supported
-`Check:` or one numeric invariant proved over a closed range. Imports, profiles,
+stages support one document and either independent numeric rules, each with
+distinct resolved terms and supported `Check:` blocks, or one numeric invariant
+proved over a closed range. Every rule needs a check and every check must pass.
+Imports, profiles,
 classification schemes, and other complex constructs stop the pipeline. The
 emitter supports one Markdown `Target:` with `Include: rules` or
 `Include: invariants` matching the source and a simple `dist/` filename.

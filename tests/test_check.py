@@ -354,6 +354,53 @@ class OfflineCheckerTests(unittest.TestCase):
                 self.assertEqual([result.status for result in report.verification], [status])
                 self.assertEqual(report.failed, status != "PASS")
 
+    def test_independent_numeric_rules_can_be_checked_in_one_document(self):
+        path = self.numeric_document()
+        text = path.read_text(encoding="utf-8")
+        text += (
+            "\nDefine: [[Latency]]\n  Response time.\n  Unit: ms\n\n"
+            "[REQ-02] Rule: [@Gateway] MUST [[Latency]] <= 250\n\n"
+            "[CHECK-02] Check: Boundary\n  Verifies: [#REQ-02]\n"
+            "  Given [[Latency]] = 250\n  Then [#REQ-02] is satisfied\n"
+        )
+        path.write_text(text, encoding="utf-8")
+        report = check_file(path)
+        self.assertEqual([result.status for result in report.verification], ["PASS", "PASS"])
+        self.assertFalse(report.failed)
+
+    def test_shared_term_alias_and_unsupported_second_rule_are_unknown(self):
+        for extra in (
+            "[REQ-02] Rule: [@Gateway] MUST [[Other]] >= 0\n",
+            "[REQ-02] Rule: [@Gateway] MUST [[Other]] stay low\n",
+        ):
+            with self.subTest(extra=extra):
+                path = self.numeric_document()
+                text = path.read_text(encoding="utf-8").replace(
+                    "  Unit: percent", "  Unit: percent\n  Aliases: [[Other]]"
+                )
+                path.write_text(text + "\n" + extra, encoding="utf-8")
+                report = check_file(path)
+                self.assertEqual([result.status for result in report.verification], ["UNKNOWN"])
+                self.assertTrue(report.failed)
+
+    def test_independent_rules_reject_unsupported_attributes_and_imports(self):
+        path = self.numeric_document()
+        text = path.read_text(encoding="utf-8")
+        second = (
+            "\nDefine: [[Latency]]\n  Response time.\n  Range: [0, 250]\n\n"
+            "[REQ-02] Rule: [@Gateway] MUST [[Latency]] <= 250\n"
+        )
+        path.write_text(text + second, encoding="utf-8")
+        self.assertEqual([result.status for result in check_file(path).verification], ["UNKNOWN"])
+
+        self.document("extra.md", "EXTRA", "Additional context.\n")
+        path.write_text(
+            text.replace("status: draft\n", "status: draft\nimports: [extra.md]\n")
+            + second.replace("  Range: [0, 250]\n", ""),
+            encoding="utf-8",
+        )
+        self.assertEqual([result.status for result in check_file(path).verification], ["UNKNOWN"])
+
     def test_sla_example_verifies_only_the_three_table_boundaries(self):
         report = check_file(ROOT / "assets" / "examples" / "cloud-sla-01.norma.md")
         self.assertEqual([item for item in report.workspace.diagnostics if item.severity == "ERROR"], [])
