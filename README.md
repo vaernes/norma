@@ -48,6 +48,21 @@ The guide discusses ISO/IEC/IEEE 12207 lifecycle processes, ISO/IEC/IEEE 15289
 information items, and the supplied MIL-STD-498 outlines. It is a starting
 point, not a prescribed ISO template or a claim of standards conformance.
 
+## Names
+
+**Norma** is Latin for a carpenter's square, a tool for checking that lines
+and angles are true, and is the root of *normative*: relating to binding rules,
+laws, and standards. The name joins engineering precision with legal authority:
+plain-text specifications that read like human prose while holding constraints,
+references, and classification boundaries to account.
+
+The companion names extend the same idea:
+
+- **Assay**, the proposed compiler toolchain, is named for an analytical test
+  that determines composition and purity.
+- **Norma Folio**, the proposed word processor, pairs the rigor of a ruled
+  standard with the familiar feel of a written document.
+
 ## Project status
 
 Norma is a **prototype**, not a finished compiler or editor:
