@@ -76,14 +76,45 @@ Norma is a **prototype**, not a finished compiler or editor:
   proofs. A bounded local runner can produce stage artifacts and a Markdown
   preview for a very small subset; it does not implement the complete Assay
   stages or trusted host.
-- **Norma Folio**: a separately maintained [experimental local editor](https://github.com/vaernes/norma-folio),
-  not the complete proposed projectional editor.
+- **Norma Folio**: an experimental local block editor and source snapshot
+  primitive, not the complete proposed projectional editor.
 
 **Security limitation:** Preflight checks a *declared* runtime against the
 document's classification profiles. A `PASS` does not verify the actual AI
 backend or network isolation and does not authorize sending content to an AI
 model. This project has no trusted AI host and must not be relied on for
 classified handling, legal compliance, or safety guarantees.
+
+The experimental [Folio source model](scripts/folio.py) opens UTF-8 bytes and
+returns a new snapshot when one recognized block is replaced. It preserves the
+block's prefix and final line ending, rejects edits that alter other blocks or
+their interpretation, and exposes local structural diagnostics. It can save a
+new copy exclusively without overwriting an existing file; on POSIX the copy is
+owner-only. Saving requires a filesystem with hard-link support and a suitably
+protected output parent. On other systems, protect the output with appropriate
+permissions. The model does not resolve imports, evaluate classification,
+verify requirements, or provide an editor UI. Its diagnostics are not a
+security or compliance check.
+
+## Try the experimental Folio editor
+
+From the repository root, with the Python requirements installed:
+
+```bash
+python3 -m scripts.folio_server path/to/document.norma.md --save-as path/to/new-copy.norma.md
+```
+
+Open the complete URL printed by the command on the same machine; stop the
+server with Ctrl+C. The token in that URL grants access to the document: do
+not share it. The editor binds to loopback and offers block editing and a
+source view for complete document editing. It reports local structural
+diagnostics and saves only to the new file specified at startup. Existing files
+are never overwritten. Apply or revert edits before switching views or saving.
+The source view preserves consistent LF or CRLF line endings; files with mixed
+or CR-only endings are read-only there. Imports, classification,
+verification, redaction, and the full proposed Folio lenses are not implemented.
+Do not rely on this prototype for classified content or clearance. Protect the
+source and output; see the save-as constraints above.
 
 ## Install the skill
 

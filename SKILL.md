@@ -13,10 +13,9 @@ system/subsystem specifications (SSS) and system/subsystem design descriptions
 The only complete executable Assay stage is the local Stage 0 preflight
 check. A separate offline checker implements limited authoring diagnostics,
 reference linking, coverage, and a bounded numeric verification subset. A
-local runner supports a narrower end-to-end Markdown preview. The full Assay
-stages, trusted runner, emission, and complete Norma Folio editor remain
-proposed contracts. The experimental [Norma Folio project](https://github.com/vaernes/norma-folio)
-is maintained separately and is not a classification check.
+local runner supports a narrower end-to-end Markdown preview. The full Assay stages, trusted runner, emission, and complete Norma Folio
+editor remain proposed contracts. A local experimental editor provides block
+and source editing with save-as; it is not a classification check.
 
 ## Resources
 
@@ -38,6 +37,11 @@ the user's workspace. Read only the resources needed for the task:
 - [Offline checker](scripts/check.py); see its usage and limits below.
 - [Bounded offline runner](scripts/assay.py) and its
   [example](assets/examples/offline-numeric.norma.md).
+- [Folio source model](scripts/folio.py): experimental lossless single-block
+  edits and exclusive save-as; not an editor UI or a classification check.
+- [Experimental local Folio editor](scripts/folio_server.py): run as
+  `python -m scripts.folio_server <source> --save-as <new-file>` from the skill
+  directory. The printed URL contains an access token; do not share it.
 - [Orchestrator](references/orchestrator.md) and proposed
   [parse](references/parse.tool.md), [link](references/link.tool.md),
   [lint](references/lint.tool.md), [verify](references/verify.tool.md), and

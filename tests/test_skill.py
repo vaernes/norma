@@ -41,8 +41,6 @@ class SkillInstallationTests(unittest.TestCase):
         self.assertTrue(links)
         for link in links:
             with self.subTest(link=link):
-                if link.startswith("https://"):
-                    continue
                 target = (self.skill / link.split("#", 1)[0]).resolve()
                 self.assertTrue(target.is_relative_to(self.skill.resolve()))
                 self.assertTrue(target.exists(), link)
