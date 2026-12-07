@@ -22,6 +22,8 @@ the user's workspace. Read only the resources needed for the task:
 
 - [Language specification](references/language.spec.md): syntax, diagnostics,
   serialization, and the proposed editor contract.
+- [Markdown guide](references/markdown-guide.md): frontmatter, blocks, inline
+  references, traceability fields, and examples.
 - [Systems engineering guide](references/systems-engineering.md): SSS and SSDD
   authoring, traceability, standards context, and linked examples.
 - [Profiles](assets/profiles/) and [glossaries](assets/glossary/): reusable

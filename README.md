@@ -33,7 +33,9 @@ Actor: [@Gateway]
 
 This is a syntax illustration: the offline checker does not evaluate this
 natural-language `Check:`. It evaluates only the small numeric subset described
-below. See the [language specification](references/language.spec.md) and
+below. The [Markdown guide](references/markdown-guide.md) explains Norma's
+frontmatter, blocks, references, and traceability fields. See the
+[language specification](references/language.spec.md) and
 [examples](assets/examples/) for complete documents.
 
 ## Systems engineering documents
