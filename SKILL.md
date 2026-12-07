@@ -1,7 +1,7 @@
 ---
 name: norma
 description: Author and review systems engineering specifications and designs, especially SSS and SSDD in an ISO/IEC 12207 lifecycle context. Use for Norma .norma.md files, requirements traceability, local Assay tools, and the proposed Assay and Norma Folio contracts. Profiles also support contracts and policies.
-compatibility: "Local preflight and the offline checker require Python 3.10 or later and PyYAML; authoring uses plain Markdown."
+compatibility: "Local preflight, the offline checker, and the bounded runner require Python 3.10 or later and PyYAML; authoring uses plain Markdown."
 ---
 
 # Norma
@@ -66,6 +66,14 @@ asset directories or update those paths.
    full Assay stage, proof, clearance check, or completed compilation. If the
    offline checker was run, report its diagnostics and limited results accurately.
 
+## Run local tools
+
+For the commands below, set `SKILL_DIR` to the absolute path of the directory
+containing this file. The examples use a `.venv` in that directory; an
+equivalent Python 3.10+ environment with the [requirements](requirements.txt)
+installed also works. If Python or a dependency is missing, report it rather
+than claiming the tool ran. Authoring Markdown does not require Python.
+
 ## Run the offline checker
 
 Use the installed skill's Python environment, for example on Linux or macOS:
@@ -89,9 +97,12 @@ proofs are `UNKNOWN`.
 ## Run local preflight
 
 Run [preflight](scripts/preflight.py) locally when requested or needed. It
-needs Python 3.10+ with the [requirements](requirements.txt) installed.
-Set `SKILL_DIR` to the installed directory containing this file; select the
-runtime declaration supplied by the user, or use the tool's `any` default.
+checks a declared runtime against classification policy, not the Python
+installation. Select the runtime declaration supplied by the user, or use the
+tool's `any` default. The script writes and overwrites
+`build/preflight-manifest.md` and `build/diagnostics.md` in the current
+working directory; preserve existing outputs if necessary.
+
 For example, from the user's workspace on Linux or macOS:
 
 ```bash
@@ -100,10 +111,8 @@ NORMA_AI_RUNTIME=any "$SKILL_DIR/.venv/bin/python" \
 ```
 
 Use an equivalent Python environment and command on other platforms. Report
-missing dependencies or execution errors instead of claiming the check ran.
-The script writes and overwrites `build/preflight-manifest.md` and
-`build/diagnostics.md` in the current working directory; preserve existing
-outputs if necessary. Check the exit status, manifest verdict, and diagnostics.
+execution errors instead of claiming the check ran. Check the exit status,
+manifest verdict, and diagnostics.
 
 ## Run the bounded offline pipeline
 

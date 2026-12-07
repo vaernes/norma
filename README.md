@@ -72,77 +72,115 @@ classified handling, legal compliance, or safety guarantees.
 
 ## Install the skill
 
-The entire repository is the skill: keep `SKILL.md`, `scripts/`, `references/`,
-`assets/`, and `requirements.txt` together in a folder named `norma`. For
-GitHub Copilot in VS Code, install it for your user account:
+Norma follows the [Agent Skills](https://agentskills.io) format. The entire
+repository is the skill: keep `SKILL.md`, `scripts/`, `references/`, `assets/`,
+and `requirements.txt` together in a folder named `norma`.
+
+Choose a location supported by your agent. Workspace paths are relative to the
+root of the workspace where you want to use the skill.
+
+| Agent | User-wide | Workspace |
+| :--- | :--- | :--- |
+| [GitHub Copilot in VS Code](https://code.visualstudio.com/docs/agents/reference/agent-skills-reference#_skill-locations) | `~/.copilot/skills/norma` | `.github/skills/norma` |
+| [Codex](https://developers.openai.com/codex/skills/) | `~/.agents/skills/norma` | `.agents/skills/norma` |
+| [Gemini CLI](https://geminicli.com/docs/cli/skills/) | `~/.gemini/skills/norma` | `.gemini/skills/norma` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/norma` | `.claude/skills/norma` |
+| [Cursor](https://cursor.com/docs/context/skills) | `~/.cursor/skills/norma` | `.cursor/skills/norma` |
+| [Hermes Agent](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/features/skills.md) | `~/.hermes/skills/norma` | `.hermes/skills/norma` |
+
+Codex and Gemini CLI can share one copy in `~/.agents/skills/norma` or
+`.agents/skills/norma`. Hermes requires project skills to be trusted before
+loading them; see its documentation for that step and external skill directories.
+For another Agent Skills client, use its supported skill directory.
+
+Clone into your chosen location. These examples use the user-wide Copilot
+location; replace it with the path from the table for another agent or scope.
+The destination must not already exist.
 
 **Linux / macOS**
 
 ```bash
-mkdir -p ~/.copilot/skills
-git clone https://github.com/vaernes/norma.git ~/.copilot/skills/norma
+SKILL_DIR="$HOME/.copilot/skills/norma"
+mkdir -p "$(dirname "$SKILL_DIR")"
+git clone https://github.com/vaernes/norma.git "$SKILL_DIR"
 ```
 
 **Windows PowerShell**
 
 ```powershell
-New-Item -ItemType Directory -Force (Join-Path $HOME ".copilot/skills") | Out-Null
 $SkillDir = Join-Path $HOME ".copilot/skills/norma"
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $SkillDir) | Out-Null
 git clone https://github.com/vaernes/norma.git $SkillDir
 ```
 
-For a workspace-only installation, use `.github/skills/norma` inside the
-target workspace instead. A nested clone is a separate Git repository; use a
-submodule or copy its files without `.git` if the skill should be tracked by
-the parent project. For other agents, place the same `norma` folder in their
-supported skills directory. Start a new Copilot session and use `/norma`, or
-ask the agent to use the Norma skill. See the
-[VS Code Agent Skills documentation](https://code.visualstudio.com/docs/agent-customization/agent-skills)
-for supported locations.
+For a workspace installation, run from the workspace root and use an absolute
+destination, for example `"$PWD/.github/skills/norma"` or
+`(Join-Path (Get-Location).Path ".github/skills/norma")` in PowerShell. A nested
+clone is a separate Git repository; use a submodule or copy its files without
+`.git` if the skill should be tracked by the parent project.
+
+Start a new agent session and ask it to use the Norma skill. In VS Code, you
+can also select `/norma` in chat. The commands below use the user-wide Copilot
+path; replace each `SKILL_DIR` or `$SkillDir` assignment with your chosen
+installation path if different.
 
 ### Optional: enable the local tools
 
-Reading and authoring Norma Markdown do not require Python. The preflight and
-offline checker require Python 3.10 or later, pip, and PyYAML. CI tests Python
-3.10 and 3.14.
-On Debian or Ubuntu, install `python3-venv` (or the matching `python3.X-venv`)
-and `python3-pip` separately if `venv` or pip is unavailable.
+Reading and authoring Norma Markdown do not require Python. To run preflight,
+the offline checker, or the bounded runner, use Python 3.10 or later with
+`venv`, pip, and PyYAML. CI tests Python 3.10 and 3.14. Installing the
+requirements needs access to a Python package source.
 
-For the user-wide installation above, create a virtual environment:
+Check the Python version, then create a virtual environment in the skill
+directory and install its requirements. If the reported version is older
+than 3.10, use a newer interpreter in both commands. Do not continue if a
+command fails.
 
 **Linux / macOS**
 
 ```bash
-python3 -m venv ~/.copilot/skills/norma/.venv
-~/.copilot/skills/norma/.venv/bin/python -m pip install -r ~/.copilot/skills/norma/requirements.txt
+SKILL_DIR="$HOME/.copilot/skills/norma"
+python3 --version
+python3 -m venv "$SKILL_DIR/.venv"
+"$SKILL_DIR/.venv/bin/python" -m pip install -r "$SKILL_DIR/requirements.txt"
+"$SKILL_DIR/.venv/bin/python" -c 'import sys, yaml; print(sys.version); print(yaml.__version__)'
 ```
 
 **Windows PowerShell**
 
 ```powershell
 $SkillDir = Join-Path $HOME ".copilot/skills/norma"
+py -3 --version
 py -3 -m venv "$SkillDir/.venv"
 & "$SkillDir/.venv/Scripts/python.exe" -m pip install -r "$SkillDir/requirements.txt"
+& "$SkillDir/.venv/Scripts/python.exe" -c 'import sys, yaml; print(sys.version); print(yaml.__version__)'
 ```
 
-For a workspace installation, substitute its skill directory in these
-commands. The script is in the skill folder and can run from any workspace;
-there is no installed `norma` command or standalone application.
+On Debian or Ubuntu, install `python3-venv` (or the matching `python3.X-venv`)
+and `python3-pip` separately if `venv` or pip is unavailable. The final
+command confirms that the environment can import PyYAML; see the preflight
+example below to exercise the tool itself. The scripts can run from any
+workspace; there is no installed `norma` command or standalone application.
 
 ## Run preflight
 
-From the workspace where you want the output, use the installed skill's
-Python environment and script. These commands use the user-wide installation
-and its fictional example:
+Preflight is a local classification-policy check, not a Python installation
+check. For a smoke test, run the installed script against its fictional example
+from an empty scratch workspace, using the Python environment set up above.
+
+**Before running:** each invocation writes and overwrites
+`build/preflight-manifest.md` and `build/diagnostics.md` in the current
+working directory. Preserve any existing files first and protect the output as
+potentially sensitive. The second example overwrites the first run's output.
 
 ```bash
 SKILL_DIR="$HOME/.copilot/skills/norma"
 
-# The fictional example's policy permits a declared air-gapped runtime.
+# The fictional example permits this declaration (exit code 0).
 NORMA_AI_RUNTIME=air-gapped-only "$SKILL_DIR/.venv/bin/python" \
   "$SKILL_DIR/scripts/preflight.py" "$SKILL_DIR/assets/examples/multi-jurisdiction.norma.md"
 
-# The same example rejects a declared public runtime (exit code 1).
+# It rejects the less restrictive declaration (exit code 1).
 NORMA_AI_RUNTIME=any "$SKILL_DIR/.venv/bin/python" \
   "$SKILL_DIR/scripts/preflight.py" "$SKILL_DIR/assets/examples/multi-jurisdiction.norma.md"
 ```
@@ -151,10 +189,17 @@ In PowerShell:
 
 ```powershell
 $SkillDir = Join-Path $HOME ".copilot/skills/norma"
-$env:NORMA_AI_RUNTIME = "air-gapped-only"
-& "$SkillDir/.venv/Scripts/python.exe" "$SkillDir/scripts/preflight.py" "$SkillDir/assets/examples/multi-jurisdiction.norma.md"
-$env:NORMA_AI_RUNTIME = "any"
-& "$SkillDir/.venv/Scripts/python.exe" "$SkillDir/scripts/preflight.py" "$SkillDir/assets/examples/multi-jurisdiction.norma.md"
+$PreviousRuntime = $env:NORMA_AI_RUNTIME
+try {
+    $env:NORMA_AI_RUNTIME = "air-gapped-only"
+    & "$SkillDir/.venv/Scripts/python.exe" "$SkillDir/scripts/preflight.py" "$SkillDir/assets/examples/multi-jurisdiction.norma.md"
+    $LASTEXITCODE  # 0
+    $env:NORMA_AI_RUNTIME = "any"
+    & "$SkillDir/.venv/Scripts/python.exe" "$SkillDir/scripts/preflight.py" "$SkillDir/assets/examples/multi-jurisdiction.norma.md"
+    $LASTEXITCODE  # 1
+} finally {
+    $env:NORMA_AI_RUNTIME = $PreviousRuntime
+}
 ```
 
 Replace the example path with your own document. Paths in its imports and
@@ -162,9 +207,9 @@ profile references are resolved relative to that document.
 `NORMA_AI_RUNTIME` accepts `any`, `private-tenant`, `air-gapped-only`, or
 `none`; it defaults to `any`. `none` fails the AI runtime policy check.
 Preflight follows local imports and profile references, checks classification
-marks, and writes `build/preflight-manifest.md` and `build/diagnostics.md` in
-the current working directory. Each run overwrites these files; treat them as
-potentially sensitive. Remote imports are not supported.
+marks, and does not support remote imports. Inspect the exit status, manifest
+verdict, and diagnostics. Declaring `air-gapped-only` in the example does not
+establish that the machine is air-gapped or authorize AI use.
 
 The manifest includes full SHA-256 hashes of the scanned bytes, but a hash
 alone does not bind a later AI request to those bytes. See the
