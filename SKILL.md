@@ -13,8 +13,9 @@ system/subsystem specifications (SSS) and system/subsystem design descriptions
 The only complete executable Assay stage is the local Stage 0 preflight
 check. A separate offline checker implements limited authoring diagnostics,
 reference linking, coverage, and a bounded numeric verification subset. A
-local runner supports a narrower end-to-end Markdown preview. The full Assay
-stages, trusted runner, emission, and Norma Folio remain proposed contracts.
+local runner supports a narrower end-to-end Markdown preview. The full Assay stages, trusted runner, emission, and complete Norma Folio
+editor remain proposed contracts. A local experimental editor provides block
+and source editing with save-as; it is not a classification check.
 
 ## Resources
 
@@ -36,6 +37,11 @@ the user's workspace. Read only the resources needed for the task:
 - [Offline checker](scripts/check.py); see its usage and limits below.
 - [Bounded offline runner](scripts/assay.py) and its
   [example](assets/examples/offline-numeric.norma.md).
+- [Folio source model](scripts/folio.py): experimental lossless single-block
+  edits and exclusive save-as; not an editor UI or a classification check.
+- [Experimental local Folio editor](scripts/folio_server.py): run as
+  `python -m scripts.folio_server <source> --save-as <new-file>` from the skill
+  directory. The printed URL contains an access token; do not share it.
 - [Orchestrator](references/orchestrator.md) and proposed
   [parse](references/parse.tool.md), [link](references/link.tool.md),
   [lint](references/lint.tool.md), [verify](references/verify.tool.md), and
@@ -86,11 +92,14 @@ Use the installed skill's Python environment, for example on Linux or macOS:
 Use an equivalent command on other platforms. The checker reads local files
 and prints diagnostics and traceability without writing build artifacts.
 Pass `--format json` for machine-readable diagnostics, coverage, and results.
+Pass `--traceability` to inventory `Cites:`, `Refines:`, and `Satisfies:`
+references across imports; links are not evidence of satisfaction or completeness.
 Report `UNKNOWN` or `FAIL` rather than claiming verification; either causes exit
 code 1, as do structural or linking errors and `VIOLATED` invariants. A `PASS`
 or `PROVED` applies only to its bounded numeric model, not to the document or
-a real system. Supported models include independent one-line numeric rules, a one-input,
-one-output numeric table, and a single numeric invariant over an explicit
+a real system. Supported models include independent numeric rules with optional
+bounded mode assumptions, a one-input,
+one-output numeric table, and independent numeric invariants over explicit
 closed `Range: [minimum, maximum]`. A table-only result does not verify other
 rules or invariants; unsupported conditions, ambiguous matches, and unsupported
 proofs are `UNKNOWN`.
@@ -126,16 +135,30 @@ OUTPUT_PARENT="$(mktemp -d)"
 ```
 
 Use `--through preflight|parse|link|lint|verify|emit` to stop early. Later
-stages support one document and either independent numeric rules, each with
-distinct resolved terms and supported `Check:` blocks, or one numeric invariant
-proved over a closed range. Every rule needs a check and every check must pass.
-Imports, profiles,
-classification schemes, and other complex constructs stop the pipeline. The
-emitter supports one Markdown `Target:` with `Include: rules` or
-`Include: invariants` matching the source and a simple `dist/` filename.
+stages support independent numeric rules across local imports, each with a
+distinct resolved term, unique anchor, and supported `Check:` blocks,
+independent numeric invariants proved over closed ranges, or independent
+numeric tables with distinct input and output terms and no formulas. Rules and
+invariants may be combined only if each norm has a distinct numeric definition
+and condition terms are distinct from numeric terms, with no extra definitions.
+Tables cannot be
+combined with other norms. Every rule or table needs a check and every check
+must pass; table checks do not prove completeness.
+Supported rule conditions require an identical assumed mode in the scenario;
+`When: [[Mode]] is Active` requires `Given [[Mode]] is Active`, followed by
+`And [[Value]] = 5`. They do not evaluate state machines or establish real
+system state. Explicit units on numeric bounds and scenario inputs must match
+the term's declared unit; no unit conversion or dimensional validation occurs.
+Profiles, classification schemes, and other complex constructs stop the pipeline. The
+emitter supports one Markdown `Target:` with `Include: rules`,
+`Include: invariants`, or `Include: tables` matching the source and a simple
+`dist/` filename. A combined rule/invariant model requires
+`Include: rules, invariants`.
 Artifacts under the new output directory may contain sensitive details. The
 output is a local preview, not an authorized or cleared publication. The
-runner cannot determine whether an unmarked document is classified.
+preview includes referenced term definitions, but omits other document context;
+consult the source. The runner cannot determine whether an unmarked document
+is classified.
 
 ## Security and verification limits
 

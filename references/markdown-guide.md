@@ -195,4 +195,6 @@ parsing, reference resolution, `Check:` coverage, and bounded numeric
 verification. It does not implement every language contract or construct a
 complete design traceability matrix. The gateway's natural-language scenarios
 produce `UNKNOWN`, not a passed system test. The complete Assay pipeline and
-Norma Folio editor remain proposed.
+complete Norma Folio editor remain proposed. An experimental local block
+editor supports lossless single-block edits and save-as, but does not implement
+the full editor contract or classification clearance.

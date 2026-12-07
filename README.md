@@ -76,14 +76,45 @@ Norma is a **prototype**, not a finished compiler or editor:
   proofs. A bounded local runner can produce stage artifacts and a Markdown
   preview for a very small subset; it does not implement the complete Assay
   stages or trusted host.
-- **Norma Folio**: a proposed projectional editor contract, not an
-  implemented application.
+- **Norma Folio**: an experimental local block editor and source snapshot
+  primitive, not the complete proposed projectional editor.
 
 **Security limitation:** Preflight checks a *declared* runtime against the
 document's classification profiles. A `PASS` does not verify the actual AI
 backend or network isolation and does not authorize sending content to an AI
 model. This project has no trusted AI host and must not be relied on for
 classified handling, legal compliance, or safety guarantees.
+
+The experimental [Folio source model](scripts/folio.py) opens UTF-8 bytes and
+returns a new snapshot when one recognized block is replaced. It preserves the
+block's prefix and final line ending, rejects edits that alter other blocks or
+their interpretation, and exposes local structural diagnostics. It can save a
+new copy exclusively without overwriting an existing file; on POSIX the copy is
+owner-only. Saving requires a filesystem with hard-link support and a suitably
+protected output parent. On other systems, protect the output with appropriate
+permissions. The model does not resolve imports, evaluate classification,
+verify requirements, or provide an editor UI. Its diagnostics are not a
+security or compliance check.
+
+## Try the experimental Folio editor
+
+From the repository root, with the Python requirements installed:
+
+```bash
+python3 -m scripts.folio_server path/to/document.norma.md --save-as path/to/new-copy.norma.md
+```
+
+Open the complete URL printed by the command on the same machine; stop the
+server with Ctrl+C. The token in that URL grants access to the document: do
+not share it. The editor binds to loopback and offers block editing and a
+source view for complete document editing. It reports local structural
+diagnostics and saves only to the new file specified at startup. Existing files
+are never overwritten. Apply or revert edits before switching views or saving.
+The source view preserves consistent LF or CRLF line endings; files with mixed
+or CR-only endings are read-only there. Imports, classification,
+verification, redaction, and the full proposed Folio lenses are not implemented.
+Do not rely on this prototype for classified content or clearance. Protect the
+source and output; see the save-as constraints above.
 
 ## Install the skill
 
@@ -296,6 +327,15 @@ report file is needed, and protect it as potentially sensitive. A false
 `failed` value indicates only that this checker's supported subset found no
 failure or unknown; it is not proof of the document.
 
+Pass `--traceability` to inventory `Cites:`, `Refines:`, and `Satisfies:`
+references across the local import closure. Text output lists each relation;
+JSON output adds a `relations` array containing the source, field line, relation
+name, original reference, resolution status, and resolved target when present.
+Invalid relation lists produce `LINK-RELATION-ERR`; unresolved or ambiguous
+references also fail linking. The inventory records references, not whether
+they are appropriate, complete, or evidence of satisfaction. On an input
+error the opt-in JSON `relations` array is empty.
+
 ### Supported numeric verification
 
 The independent evaluator accepts this deliberately restricted form:
@@ -316,20 +356,46 @@ Define: [[Load]]
   Then [#REQ-01] is satisfied
 ```
 
-The rule must be on one line and use `<`, `<=`, `==`, `!=`, `>=`, or `>`
+The numeric statement must be on one line and use `<`, `<=`, `==`, `!=`, `>=`, or `>`
 with a signed decimal literal. The scenario has exactly one `Verifies:`,
 one `Given`, and one `Then`, in that order. The `Then` may say `is satisfied`
-or `is violated`. Numbers are compared exactly as decimals and assumed to
-use the term's unit, if specified; the checker does not convert or validate
-units. The term must not have a fixed `Value:`,
-`Range:`, `Formula:`, or other attributes besides `Unit:` and `Aliases:`.
-The visible entry and check scopes cannot contain invariants, exceptions,
-amendments, states, procedures, or tables. A single rule may use imports.
-Multiple rules are supported only in one document without imports or profiles:
-every rule must use this numeric form, each must refer to a distinct resolved
-term (including aliases), and no other semantic block types may be present.
+or `is violated`. Numbers are compared exactly as decimals and, when unlabelled,
+assumed to use the term's unit if specified. A rule bound, `Given`, or numeric
+`And` may include a simple unit label, such as `500 ms` or `10%`; it must match the
+term's `Unit:` exactly (`%` requires `percent`). A missing or mismatched
+declaration yields `UNKNOWN`. The checker does not convert units or validate
+dimensions. The term must not have a fixed `Value:`,
+`Range:`, `Formula:`, or other attributes besides `Unit:` and `Aliases:`;
+attributes must be nonempty and not repeated.
+The visible entry and check scopes cannot contain exceptions, amendments,
+states, procedures, or tables. Independent numeric invariants may be combined
+with rules under the restrictions described below. A single rule may use imports.
+Multiple rules may use local imports but not profiles or precedence: every
+rule must use this numeric form, each must refer to a distinct resolved term
+(including aliases), and no other semantic block types may be present.
 This is syntactic isolation, not proof that the real-world quantities are
-independent.
+independent. A rule may also have exactly one condition of this form:
+
+```markdown
+Define: [[Operating Mode]]
+  Assumed operating mode.
+
+[REQ-01] Rule: [@Gateway] MUST [[Load]] <= 10
+  When: [[Operating Mode]] is Active
+
+[CHECK-01] Check: Load bound in Active mode
+  Verifies: [#REQ-01]
+  Given [[Operating Mode]] is Active
+  And [[Load]] = 5
+  Then [#REQ-01] is satisfied
+```
+
+The condition and `Given` must resolve to the same defined term and use the
+same simple mode value; the numeric term must be distinct from all condition
+terms. The mode definition may have only `Aliases:` attributes. An absent,
+different, or unsupported condition yields `UNKNOWN`, not a result for an
+inactive rule. The mode is an assumed symbolic fact; the checker does not
+evaluate a state machine or establish that a real system is in that mode.
 
 `PASS` means only that this bounded comparison agrees with the scenario;
 `FAIL` means it disagrees.
@@ -370,8 +436,8 @@ system or constitutes full Assay verification.
 
 ### Supported numeric invariant proofs
 
-The checker can prove or refute a single invariant over an explicit closed
-decimal range:
+The checker can prove or refute independent invariants over explicit closed
+decimal ranges:
 
 ```markdown
 Define: [[Load]]
@@ -384,8 +450,11 @@ Define: [[Load]]
 
 `Range: [minimum, maximum]` is an inclusive model assumption. The invariant
 must be on one line and use `<`, `<=`, `==`, `!=`, `>=`, or `>` with a
-decimal literal in the same unit. The model supports one document, one
-definition, and one invariant; imports, profiles, precedence, other norms,
+decimal literal in the same unit. The bound may use an explicit unit under the
+same matching rules as numeric scenarios. Each invariant must resolve to a distinct
+definition, with no extra definitions, across local imports. Multiple
+invariants must all use the supported model. Profiles, precedence, other norms
+(except the isolated numeric rules described below),
 additional definition attributes, and applicability qualifiers are
 unsupported. `PROVED` means the comparison holds for every decimal in the
 declared range. `VIOLATED` includes an independently reproduced
@@ -431,20 +500,39 @@ sensitive. Use
 the default is `emit`.
 
 Parsing requires the compilation envelope. Linking and later stages support
-**one document with independent single-line numeric rules or one numeric
-invariant**; imports, profiles, classification schemes, precedence, tables,
-exceptions, amendments, states, and procedures are unsupported. Each rule
-must use a distinct resolved term and have at least one supported `Check:`;
-every check must pass. An invariant must be proved over the closed range
-described above. The verification trace associates each rule with its checks.
+**independent numeric rules, independent single-line numeric invariants, or
+independent numeric tables across local imports**. Rules and invariants may be
+combined only when every rule and invariant uses its own distinct definition.
+Supported rule conditions may share mode definitions, but mode terms must be
+distinct from every numeric term; extra definitions are unsupported. Tables cannot be
+combined with rules or invariants. Norm anchors
+must be unique across the closure; each imported document also needs the
+compilation envelope. Profiles, classification schemes, precedence,
+exceptions, amendments, states, and procedures are unsupported. Targets are
+allowed only in the entry document. Each rule must use a distinct resolved term
+and have at least one supported `Check:`; every check must pass. A table also
+needs a supported check; passing checks do not establish table completeness.
+When using multiple tables, all input and output terms must resolve to
+distinct definitions with only `Unit:` or `Aliases:` attributes; formulas
+are unsupported in that case.
+An invariant must be proved over the closed range described above. A numeric
+rule may use the bounded `When:` condition described above. The verification
+trace associates each rule or table with its checks.
+The [offline table example](assets/examples/offline-table.norma.md) exercises
+three service-credit scenarios. The [offline mixed example](assets/examples/offline-mixed.norma.md)
+combines conditional timing checks with an independent range proof.
 The emitter accepts one anchored `Target:` with `Format: md`, an `Output:`
-under `dist/`, optional `Sanitization: fail`, and either `Include: rules` or
-`Include: invariants` matching the source. Other target options fail closed.
+under `dist/`, optional `Sanitization: fail`, and `Include: rules`,
+`Include: invariants`, `Include: rules, invariants`, or `Include: tables`
+matching the source. Other target options fail closed.
 Unsupported constructs, failed checks, violated invariants, and unknown
 verification stop the pipeline.
 
-The preview preserves the numeric statement and records source and
-output hashes, but it is **not cleared for distribution**. There is no
+The preview preserves the numeric statement and supported condition, or
+includes the table source, along with referenced term definitions (including
+any declared unit). It omits other document context; consult the source. It
+records hashes of every source snapshot and the output and is **not cleared for
+distribution**. There is no
 classification sanitizer, trusted AI host, independent clearance, or real-world
 proof. Use only data you are permitted to process locally: the absence of
 classification marks does not prove a document is unclassified. A preflight

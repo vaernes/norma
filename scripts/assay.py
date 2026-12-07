@@ -8,23 +8,23 @@ import hashlib
 import json
 import os
 import re
-import stat
 import sys
 from pathlib import Path
 
 import yaml
 
 if __package__:
-    from . import check, preflight
+    from . import check, preflight, storage
 else:
     import check
     import preflight
+    import storage
 
 
 STAGES = ("preflight", "parse", "link", "lint", "verify", "emit")
 REQUIRED_ENVELOPE = ("spec_version", "doc_id", "title", "version", "status")
 ALLOWED_LINK_BLOCKS = frozenset({
-    "Frontmatter", "Raw", "Heading", "Note", "Define", "Actor", "Rule", "Invariant", "Check", "Target",
+    "Frontmatter", "Raw", "Heading", "Note", "Define", "Actor", "Rule", "Invariant", "Table", "Check", "Target",
 })
 RELATIONS = frozenset({
     "Refines", "Depends-On", "Mitigates", "Satisfies", "Contains", "Flows-To",
@@ -132,36 +132,62 @@ def validate_envelopes(
             doc_ids.add(doc_id)
 
 
+def independent_numeric_tables(workspace: check.Workspace, tables: list[check.Block]) -> bool:
+    terms: set[check.Block] = set()
+    for table in tables:
+        for field in ("Inputs", "Outputs"):
+            values = check.field_values(table, field)
+            token = check.TERM.fullmatch(values[0].strip()) if len(values) == 1 else None
+            matches = workspace.resolve(table.path, "term", token.group(1)) if token else []
+            if len(matches) != 1 or matches[0] in terms:
+                return False
+            if not check.term_attributes_supported(matches[0], {"Unit", "Aliases"}):
+                return False
+            terms.add(matches[0])
+    return bool(tables)
+
+
 def validate_link_subset(
     workspace: check.Workspace, diagnostics: list[check.Diagnostic],
 ) -> list[check.Block]:
     entry = workspace.entry
     documents = workspace.documents
-    if len(documents) != 1:
-        add_error(diagnostics, "ASSAY-UNSUPPORTED-ERR", "The offline linker supports one document without imports or profiles.", entry)
-    metadata = documents[entry].source.metadata
-    unsupported_metadata = set(metadata) - set(REQUIRED_ENVELOPE) - {"owner"}
-    if unsupported_metadata:
-        add_error(
-            diagnostics, "ASSAY-UNSUPPORTED-ERR",
-            f"Unsupported frontmatter fields: {', '.join(sorted(unsupported_metadata))}.", entry,
-        )
+    for path, document in documents.items():
+        unsupported_metadata = set(document.source.metadata) - set(REQUIRED_ENVELOPE) - {"owner", "imports"}
+        if unsupported_metadata:
+            add_error(
+                diagnostics, "ASSAY-UNSUPPORTED-ERR",
+                f"Unsupported frontmatter fields: {', '.join(sorted(unsupported_metadata))}.", path,
+            )
     norms = []
     for document in documents.values():
         for block in document.blocks:
             if block.kind not in ALLOWED_LINK_BLOCKS:
                 add_error(diagnostics, "ASSAY-UNSUPPORTED-ERR", f"{block.kind} is not supported by the offline linker.", block.path, block)
-            if block.kind in {"Rule", "Invariant"}:
+            if block.kind == "Target" and block.path != entry:
+                add_error(diagnostics, "ASSAY-UNSUPPORTED-ERR", "Targets in imported documents are not supported.", block.path, block)
+            if block.kind in {"Rule", "Invariant", "Table"}:
                 norms.append(block)
-                pattern = check.NUMERIC_RULE if block.kind == "Rule" else check.NUMERIC_INVARIANT
-                if len(block.visible.splitlines()) != 1 or not pattern.fullmatch(block.header):
-                    add_error(diagnostics, "ASSAY-UNSUPPORTED-ERR", "Only single-line numeric norms are supported.", block.path, block)
+                if block.kind == "Rule":
+                    supported = check.numeric_rule_parts(block) is not None
+                elif block.kind == "Invariant":
+                    supported = len(block.visible.splitlines()) == 1 and bool(check.NUMERIC_INVARIANT.fullmatch(block.header))
+                else:
+                    supported = bool(block.anchor and block.header)
+                if not supported:
+                    add_error(diagnostics, "ASSAY-UNSUPPORTED-ERR", "Only supported numeric norms are accepted.", block.path, block)
+    blocks = [block for document in documents.values() for block in document.blocks]
+    independent_rules = all(norm.kind == "Rule" for norm in norms) and check.independent_numeric_rules(workspace, norms)
+    independent_invariants = all(norm.kind == "Invariant" for norm in norms) and check.independent_invariant_models(workspace, blocks, norms)
+    independent_tables = all(norm.kind == "Table" for norm in norms) and independent_numeric_tables(workspace, norms)
+    independent_mixed = check.independent_mixed_numeric_models(workspace, blocks)
     if not norms or (len(norms) > 1 and (
-        any(norm.kind != "Rule" for norm in norms) or not check.independent_numeric_rules(workspace, norms)
+        not (independent_rules or independent_invariants or independent_tables or independent_mixed)
+        or len({norm.anchor for norm in norms}) != len(norms)
     )):
         add_error(
             diagnostics, "ASSAY-UNSUPPORTED-ERR",
-            "The offline pipeline requires independent numeric rules with distinct terms or one numeric invariant.",
+            "The offline pipeline requires supported independent numeric models with distinct terms and anchors.",
             entry,
         )
     return norms
@@ -215,17 +241,21 @@ def graph_artifact(workspace: check.Workspace) -> str:
 
 
 def lint_artifact(coverage: dict[check.Block, list[check.Block]], diagnostics: list[check.Diagnostic]) -> str:
-    covered = sum(bool(checks) for checks in coverage.values())
-    total = len(coverage)
     errors = sum(item.severity == "ERROR" for item in diagnostics)
     warnings = sum(item.severity == "WARN" for item in diagnostics)
-    kind = next(iter(coverage)).kind if coverage else "Norm"
+    kinds = {norm.kind for norm in coverage}
+    coverage_lines = "".join(
+        f"- {kind} coverage: {sum(bool(checks) for norm, checks in coverage.items() if norm.kind == kind)}/"
+        f"{sum(norm.kind == kind for norm in coverage)}\n"
+        for kind in ("Rule", "Invariant", "Table") if kind in kinds
+    ) or "- Norm coverage: 0/0\n"
     return (
         "# Partial Offline Lint Report\n\n"
         f"- Errors: {errors}\n- Warnings: {warnings}\n"
-        f"- {kind} coverage: {covered}/{total}\n"
-        "- Table completeness: not applicable to the supported subset.\n"
-        "- Profile enforcement: no profile supported.\n"
+        + coverage_lines
+        + ("- Table completeness: not established.\n" if "Table" in kinds
+           else "- Table completeness: not applicable to the supported subset.\n")
+        + "- Profile enforcement: no profile supported.\n"
     )
 
 
@@ -233,6 +263,12 @@ def verification_artifact(
     results: list[check.Verification], documents: dict[Path, check.ParsedDocument],
     coverage: dict[check.Block, list[check.Block]],
 ) -> str:
+    def label(block: check.Block) -> str:
+        anchor = block.anchor or "DOC"
+        if len(documents) == 1:
+            return anchor
+        return f"{documents[block.path].source.metadata['doc_id']}:{anchor}"
+
     lines = [
         "# Partial Offline Verification Trace", "",
         "Checks are bounded numeric scenarios, not proofs of a real system.", "",
@@ -241,13 +277,13 @@ def verification_artifact(
     for path, document in documents.items():
         digest = hashlib.sha256(document.source.data).hexdigest()
         lines.append(f"- `{markdown_cell(check.display_path(path))}`: `{digest}`")
-    lines.extend(["", "## Rule coverage", ""])
-    rules = [(norm, checks) for norm, checks in coverage.items() if norm.kind == "Rule"]
-    if not rules:
+    lines.extend(["", "## Rule and table coverage", ""])
+    covered = [(norm, checks) for norm, checks in coverage.items() if norm.kind in {"Rule", "Table"}]
+    if not covered:
         lines.append("_None._")
-    for norm, checks in rules:
-        labels = ", ".join(f"[{item.anchor or 'DOC'}]" for item in checks) or "none"
-        lines.append(f"- [{norm.anchor}] checks: {labels}")
+    for norm, checks in covered:
+        labels = ", ".join(f"[{label(item)}]" for item in checks) or "none"
+        lines.append(f"- [{label(norm)}] checks: {labels}")
     checks = [result for result in results if result.block.kind == "Check"]
     invariants = [result for result in results if result.block.kind == "Invariant"]
     lines.extend(["", "## Checks", ""])
@@ -257,7 +293,7 @@ def verification_artifact(
         lines.append("_None._")
     for result in checks:
         lines.append(
-            f"- [{result.block.anchor or 'DOC'}] {result.status}: {result.detail} "
+            f"- [{label(result.block)}] {result.status}: {result.detail} "
             f"(source: {markdown_cell(check.display_path(result.block.path))}:{result.block.line})"
         )
     lines.extend(["", "## Invariants", ""])
@@ -265,7 +301,7 @@ def verification_artifact(
         lines.append("_None._")
     for result in invariants:
         lines.append(
-            f"- [{result.block.anchor or 'DOC'}] {result.status}: {result.detail} "
+            f"- [{label(result.block)}] {result.status}: {result.detail} "
             f"(source: {markdown_cell(check.display_path(result.block.path))}:{result.block.line})"
         )
     return "\n".join(lines) + "\n"
@@ -282,7 +318,7 @@ def target_filename(target: check.Block, kind: str) -> tuple[str | None, str]:
         return None, "Target requires an [ID] anchor."
     if set(fields) - {"Format", "Output", "Include", "Sanitization"}:
         return None, "Target contains fields not supported by the local emitter."
-    expected_include = "rules" if kind == "Rule" else "invariants"
+    expected_include = {"Rule": "rules", "Invariant": "invariants", "Table": "tables", "Mixed": "rules, invariants"}[kind]
     if fields.get("Format") != "md" or fields.get("Include") != expected_include:
         return None, f"The local emitter requires Format: md and Include: {expected_include}."
     if fields.get("Sanitization", "fail") != "fail":
@@ -294,13 +330,42 @@ def target_filename(target: check.Block, kind: str) -> tuple[str | None, str]:
     return match.group(1), ""
 
 
-def render_norm(norm: check.Block, proof: check.Verification | None) -> tuple[str | None, str]:
+def source_definition(block: check.Block) -> str:
+    definition = block.raw.replace("\r\n", "\n").rstrip("\n")
+    longest = max((len(match.group()) for match in re.finditer(r"`+", definition)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}norma\n{definition}\n{fence}\n"
+
+
+def render_norm(
+    workspace: check.Workspace, norm: check.Block, proof: check.Verification | None,
+) -> tuple[str | None, str]:
+    if norm.kind == "Table":
+        definitions = []
+        for field in ("Inputs", "Outputs"):
+            values = check.field_values(norm, field)
+            token = check.TERM.fullmatch(values[0].strip()) if len(values) == 1 else None
+            matches = workspace.resolve(norm.path, "term", token.group(1)) if token else []
+            if len(matches) != 1:
+                return None, f"Table {field} has no unique source definition."
+            definitions.append(matches[0])
+        return (
+            f"## {norm.anchor}\n\n"
+            "> Checks cover selected inputs and do not establish table completeness.\n\n"
+            f"Source table:\n\n{source_definition(norm)}\n"
+            + "".join(f"Source term definition:\n\n{source_definition(item)}\n" for item in definitions),
+            "",
+        )
     pattern = check.NUMERIC_RULE if norm.kind == "Rule" else check.NUMERIC_INVARIANT
     expression = pattern.fullmatch(norm.header)
     if not expression or not norm.anchor:
         return None, "The norm is outside the supported numeric model."
     if norm.kind == "Rule":
-        actor, term, operation, number = expression.groups()
+        actor, term, operation, number = expression.group(1, 2, 3, 4)
+        if expression.group("unit"):
+            number += f" {expression.group('unit')}"
+        elif expression.group("percent"):
+            number += "%"
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", actor):
             return None, "Actor names must use simple ASCII identifiers for Markdown output."
         statement = f"{actor} MUST {term} {operation} {number}"
@@ -308,7 +373,11 @@ def render_norm(norm: check.Block, proof: check.Verification | None) -> tuple[st
         expected_term, found, expected_number = remainder.rpartition(f" {operation} ")
         valid = bool(separator and found) and (expected_actor, expected_term, expected_number) == (actor, term, number)
     else:
-        term, operation, number = expression.groups()
+        term, operation, number = expression.group(1, 2, 3)
+        if expression.group("unit"):
+            number += f" {expression.group('unit')}"
+        elif expression.group("percent"):
+            number += "%"
         statement = f"{term} MUST {operation} {number}"
         expected_term, separator, expected_number = statement.rpartition(f" MUST {operation} ")
         valid = bool(separator) and (expected_term, expected_number) == (term, number)
@@ -316,51 +385,40 @@ def render_norm(norm: check.Block, proof: check.Verification | None) -> tuple[st
         return None, "Term names must use simple ASCII identifiers for Markdown output."
     if not valid:
         return None, "Deterministic fidelity validation failed."
+    definitions = workspace.resolve(norm.path, "term", term)
+    if len(definitions) != 1:
+        return None, "The referenced term has no unique source definition."
+    mode_context = ""
+    if norm.kind == "Rule":
+        parts = check.numeric_rule_parts(norm)
+        if parts is None:
+            return None, "The rule has an unsupported condition."
+        condition = parts[1]
+        if condition:
+            modes = workspace.resolve(norm.path, "term", condition.group(1))
+            if len(modes) != 1:
+                return None, "The condition has no unique source definition."
+            statement += f"\n\nWhen: [[{condition.group(1)}]] is {condition.group(2)}"
+            mode_context = f"\nSource condition definition:\n\n{source_definition(modes[0])}"
     scope_note = ""
     if norm.kind == "Invariant":
         if proof is None or proof.status != "PROVED" or proof.block != norm:
             return None, "The invariant has no matching bounded proof."
         detail = proof.detail.replace(f"[[{term}]]", term)
         scope_note = f"> Verification scope: {detail} Not a real-world proof.\n\n"
-    rendered = f"# Offline preview — not cleared for distribution\n\n{scope_note}## {norm.anchor}\n\n{statement}\n"
+    rendered = (
+        f"{scope_note}## {norm.anchor}\n\n{statement}\n\n"
+        f"Source term definition:\n\n{source_definition(definitions[0])}{mode_context}"
+    )
     return rendered, ""
 
 
 def publish_new(path: Path, text: str) -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
-    created = False
-    linked = False
-    try:
-        with temporary.open("x", encoding="utf-8", newline="\n") as stream:
-            created = True
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.link(temporary, path)
-        linked = True
-        temporary.unlink()
-        created = False
-    finally:
-        try:
-            if created and linked:
-                path.unlink(missing_ok=True)
-        finally:
-            if created:
-                temporary.unlink(missing_ok=True)
+    storage.publish_bytes(path, text.encode("utf-8"))
 
 
 def output_location(path: Path) -> Path:
-    parent = path.parent.resolve(strict=True)
-    if not path.name or path.name in {".", ".."} or not parent.is_dir():
-        raise ValueError("Output directory must have an existing parent and a new name.")
-    if os.name == "posix":
-        for directory in (parent, *parent.parents):
-            info = directory.stat()
-            if info.st_uid not in {0, os.geteuid()}:
-                raise ValueError(f"Output parent is owned by another user: {directory}")
-            if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
-                raise ValueError(f"Output parent is writable by other users: {directory}")
-    return parent / path.name
+    return storage.output_location(path)
 
 
 def run(entry: Path, output: Path, through: str, runtime: str) -> int:
@@ -413,7 +471,11 @@ def run(entry: Path, output: Path, through: str, runtime: str) -> int:
     (build / "dep-graph.md").write_text(graph_artifact(workspace), encoding="utf-8")
     (build / "linked-model.md").write_text(
         "# Partial Offline Linked Model\n\nNo classification scheme is active.\n\n"
-        + "\n\n".join(f"- [{norm.anchor}] `{norm.header}`" for norm in norms) + "\n",
+        + "\n\n".join(
+            f"- [{norm.anchor}] `{norm.header}`"
+            + (f"\n  {norm.visible.splitlines()[1].strip()}" if norm.kind == "Rule" and len(norm.visible.splitlines()) == 2 else "")
+            for norm in norms
+        ) + "\n",
         encoding="utf-8",
     )
     if through == "link":
@@ -421,7 +483,7 @@ def run(entry: Path, output: Path, through: str, runtime: str) -> int:
         return 0
 
     check.lint_workspace(workspace)
-    coverage = check.build_coverage(workspace)
+    coverage = check.build_coverage(workspace, include_tables=True)
     (build / "lint-report.md").write_text(lint_artifact(coverage, diagnostics), encoding="utf-8")
     write_diagnostics(build, assessment.diagnostics, diagnostics)
     if has_errors(diagnostics):
@@ -434,10 +496,10 @@ def run(entry: Path, output: Path, through: str, runtime: str) -> int:
     results = check.verify_workspace(workspace)
     (build / "verification-trace.md").write_text(verification_artifact(results, documents, coverage), encoding="utf-8")
     for norm in norms:
-        if norm.kind == "Rule" and not coverage.get(norm):
-            add_error(diagnostics, "VER-UNKNOWN-ERR", "The rule needs an independently executable Check.", entry, norm)
-    if norms[0].kind == "Invariant" and not any(result.block == norms[0] for result in results):
-        add_error(diagnostics, "VER-UNKNOWN-ERR", "The invariant needs an independent proof.", entry, norms[0])
+        if norm.kind in {"Rule", "Table"} and not coverage.get(norm):
+            add_error(diagnostics, "VER-UNKNOWN-ERR", f"The {norm.kind.lower()} needs an independently executable Check.", entry, norm)
+        if norm.kind == "Invariant" and not any(result.block == norm for result in results):
+            add_error(diagnostics, "VER-UNKNOWN-ERR", "The invariant needs an independent proof.", entry, norm)
     for result in results:
         expected = "PROVED" if result.block.kind == "Invariant" else "PASS"
         if result.status != expected:
@@ -457,13 +519,15 @@ def run(entry: Path, output: Path, through: str, runtime: str) -> int:
     targets = [block for document in documents.values() for block in document.blocks if block.kind == "Target"]
     if len(targets) != 1:
         add_error(diagnostics, "ASSAY-UNSUPPORTED-ERR", "The local emitter requires exactly one Target.", entry)
-    filename, error = target_filename(targets[0], norms[0].kind) if len(targets) == 1 else (None, "")
+    kinds = {norm.kind for norm in norms}
+    target_kind = norms[0].kind if len(kinds) == 1 else "Mixed"
+    filename, error = target_filename(targets[0], target_kind) if len(targets) == 1 else (None, "")
     if error:
         add_error(diagnostics, "ASSAY-UNSUPPORTED-ERR", error, entry, targets[0])
     parts = []
     for norm in norms:
         proof = next((result for result in results if result.block == norm), None)
-        rendered_norm, error = render_norm(norm, proof)
+        rendered_norm, error = render_norm(workspace, norm, proof)
         if error or rendered_norm is None:
             add_error(diagnostics, "EMIT-PROV-ERR", error, entry, norm)
         else:
@@ -472,14 +536,18 @@ def run(entry: Path, output: Path, through: str, runtime: str) -> int:
         write_diagnostics(build, assessment.diagnostics, diagnostics)
         print(f"[Assay offline] Stopped at emit; see {build / 'diagnostics.md'}.", file=sys.stderr)
         return 1
-    rendered = parts[0]
+    rendered = (
+        "# Offline preview — not cleared for distribution\n\n"
+        "> Excerpts do not include all document context; consult the source.\n\n"
+    )
     if len(parts) > 1:
-        rendered = (
-            "# Offline preview — not cleared for distribution\n\n"
-            "> Checks cover bounded numeric scenarios only, not the document or a real system.\n\n"
-            + "\n".join(part.split("\n\n", 1)[1] for part in parts)
-        )
+        rendered += "> Results cover bounded numeric models only, not the document or a real system.\n\n"
+    rendered += "\n".join(parts)
     source_hash = hashlib.sha256(documents[entry].source.data).hexdigest()
+    imported_hashes = "".join(
+        f"- Imported source SHA-256: `{check.display_path(path)}`: `{hashlib.sha256(document.source.data).hexdigest()}`\n"
+        for path, document in sorted(documents.items()) if path != entry
+    )
     output_hash = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
     dist = output / "dist"
     dist.mkdir(mode=0o700)
@@ -488,7 +556,8 @@ def run(entry: Path, output: Path, through: str, runtime: str) -> int:
         f"- Target: [{targets[0].anchor}]\n- Output: `dist/{filename}`\n"
         + "".join(f"- Source: [{norm.anchor}] at {check.display_path(norm.path)}:{norm.line}\n" for norm in norms)
         + f"- Source SHA-256: `{source_hash}`\n- Output SHA-256: `{output_hash}`\n"
-        "- Transformation: deterministic token removal and whitespace normalization.\n"
+        + imported_hashes
+        + "- Transformation: deterministic token removal, whitespace normalization, and source term excerpts.\n"
         "- Scope: bounded models only; no clearance or real-world proof.\n",
         encoding="utf-8",
     )

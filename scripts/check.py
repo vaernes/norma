@@ -57,19 +57,23 @@ REFERENCE = re.compile(r"\[#([^\[\]\r\n]+)\]")
 MODALITY = re.compile(r"\b(?:MUST|SHOULD|MAY)\b")
 LOWER_MODALITY = re.compile(r"\b(?:must|shall|should|will|cannot|may[ \t]+not)\b")
 NUMBER = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)"
+NUMERIC_AMOUNT = rf"({NUMBER})(?:[ \t]+(?P<unit>[A-Za-z][A-Za-z0-9._/-]*|%)|(?P<percent>%))?"
 QUANTITY = re.compile(rf"({NUMBER})(%?)")
 TABLE_COMPARISON = re.compile(rf"(<=|>=|==|<|>)[ \t]*({NUMBER})(%?)")
 TABLE_GIVEN = re.compile(rf"^  Given \[\[([^\[\]\r\n]+)\]\] = ({NUMBER})(%?)$")
 TABLE_THEN = re.compile(rf"^  Then \[\[([^\[\]\r\n]+)\]\] = ({NUMBER})(%?)$")
 NUMERIC_RULE = re.compile(
     rf"^\s*\[@([^\[\]\r\n]+)\]\s+MUST\s+\[\[([^\[\]\r\n]+)\]\]"
-    rf"\s*(<=|>=|==|!=|<|>)\s*({NUMBER})\s*$"
+    rf"\s*(<=|>=|==|!=|<|>)\s*{NUMERIC_AMOUNT}\s*$"
 )
 NUMERIC_INVARIANT = re.compile(
-    rf"^\s*\[\[([^\[\]\r\n]+)\]\]\s+MUST\s+(<=|>=|==|!=|<|>)\s*({NUMBER})\s*$"
+    rf"^\s*\[\[([^\[\]\r\n]+)\]\]\s+MUST\s+(<=|>=|==|!=|<|>)\s*{NUMERIC_AMOUNT}\s*$"
 )
 CLOSED_RANGE = re.compile(rf"\[[ \t]*({NUMBER})[ \t]*,[ \t]*({NUMBER})[ \t]*\]")
-NUMERIC_GIVEN = re.compile(rf"^  Given \[\[([^\[\]\r\n]+)\]\] = ({NUMBER})$")
+NUMERIC_GIVEN = re.compile(rf"^  Given \[\[([^\[\]\r\n]+)\]\] = {NUMERIC_AMOUNT}$")
+NUMERIC_AND = re.compile(rf"^  And \[\[([^\[\]\r\n]+)\]\] = {NUMERIC_AMOUNT}$")
+MODE_WHEN = re.compile(r"^  When: \[\[([A-Za-z][A-Za-z0-9 _-]*)\]\] is ([A-Za-z][A-Za-z0-9_-]*)$")
+MODE_GIVEN = re.compile(r"^  Given \[\[([A-Za-z][A-Za-z0-9 _-]*)\]\] is ([A-Za-z][A-Za-z0-9_-]*)$")
 NUMERIC_THEN = re.compile(r"^  Then \[#([^\[\]\r\n]+)\] is (satisfied|violated)$")
 
 
@@ -139,6 +143,16 @@ class Verification:
     block: Block
     status: str
     detail: str
+
+
+@dataclass(frozen=True)
+class TraceRelation:
+    source: Block
+    line: int
+    relation: str
+    reference: str
+    status: str
+    target: Block | None
 
 
 @dataclass(frozen=True)
@@ -590,10 +604,11 @@ def lint_workspace(workspace: Workspace) -> None:
                 ))
 
 
-def build_coverage(workspace: Workspace) -> dict[Block, list[Block]]:
+def build_coverage(workspace: Workspace, *, include_tables: bool = False) -> dict[Block, list[Block]]:
+    kinds = {"Rule", "Invariant"} | ({"Table"} if include_tables else set())
     coverage = {
         block: [] for document in workspace.documents.values() for block in document.blocks
-        if block.kind in {"Rule", "Invariant"} and block.anchor
+        if block.kind in kinds and block.anchor
     }
     for document in workspace.documents.values():
         for block in document.blocks:
@@ -779,22 +794,122 @@ def verify_table(
     return Verification(check, status, detail)
 
 
+def numeric_rule_parts(rule: Block) -> tuple[re.Match[str], re.Match[str] | None] | None:
+    expression = NUMERIC_RULE.fullmatch(rule.header)
+    lines = rule.visible.splitlines()
+    if not expression or len(lines) not in {1, 2}:
+        return None
+    condition = MODE_WHEN.fullmatch(lines[1]) if len(lines) == 2 else None
+    if len(lines) == 2 and condition is None:
+        return None
+    return expression, condition
+
+
+def term_attributes_supported(term: Block, allowed: set[str]) -> bool:
+    seen: set[str] = set()
+    for line in term.visible.splitlines()[1:]:
+        attribute = re.match(r"^  ([A-Za-z][A-Za-z0-9-]*):[ \t]*(.*)$", line)
+        if attribute:
+            name, value = attribute.group(1), attribute.group(2).strip()
+            if name not in allowed or name in seen or not value:
+                return False
+            seen.add(name)
+    return True
+
+
+def numeric_unit_matches(expression: re.Match[str], term: Block) -> bool:
+    unit = expression.group("unit") or expression.group("percent")
+    if not unit:
+        return True
+    expected = "percent" if unit == "%" else unit
+    declared = field_values(term, "Unit")
+    return len(declared) == 1 and declared[0].strip() == expected
+
+
+def invariant_model_term(workspace: Workspace, invariant: Block) -> Block | None:
+    expression = NUMERIC_INVARIANT.fullmatch(invariant.header)
+    if not expression or not invariant.anchor or len(invariant.visible.splitlines()) != 1:
+        return None
+    resolved = workspace.resolve(invariant.path, "term", expression.group(1))
+    if (len(resolved) != 1 or not term_attributes_supported(resolved[0], {"Range", "Unit", "Aliases"})
+            or not numeric_unit_matches(expression, resolved[0])):
+        return None
+    ranges = field_values(resolved[0], "Range")
+    bounds = CLOSED_RANGE.fullmatch(ranges[0].strip()) if len(ranges) == 1 else None
+    if not bounds or Decimal(bounds.group(1)) > Decimal(bounds.group(2)):
+        return None
+    return resolved[0]
+
+
 def independent_numeric_rules(workspace: Workspace, rules: list[Block]) -> bool:
     terms: set[Block] = set()
+    modes: set[Block] = set()
     for rule in rules:
-        expression = NUMERIC_RULE.fullmatch(rule.header)
-        if not expression or len(rule.visible.splitlines()) != 1:
+        parts = numeric_rule_parts(rule)
+        if parts is None:
             return False
+        expression, condition = parts
         actors = workspace.resolve(rule.path, "actor", expression.group(1))
         resolved = workspace.resolve(rule.path, "term", expression.group(2))
         if len(actors) != 1 or len(resolved) != 1 or resolved[0] in terms:
             return False
-        for line in resolved[0].visible.splitlines()[1:]:
-            attribute = re.match(r"^  ([A-Za-z][A-Za-z0-9-]*):", line)
-            if attribute and attribute.group(1) not in {"Unit", "Aliases"}:
-                return False
+        if (not term_attributes_supported(resolved[0], {"Unit", "Aliases"})
+                or not numeric_unit_matches(expression, resolved[0])):
+            return False
         terms.add(resolved[0])
-    return bool(rules)
+        if condition:
+            mode = workspace.resolve(rule.path, "term", condition.group(1))
+            if len(mode) != 1 or not term_attributes_supported(mode[0], {"Aliases"}):
+                return False
+            modes.add(mode[0])
+    return bool(rules) and not terms.intersection(modes)
+
+
+def independent_mixed_numeric_models(workspace: Workspace, blocks: list[Block]) -> bool:
+    allowed = {"Frontmatter", "Raw", "Heading", "Note", "Define", "Actor", "Rule", "Invariant", "Check", "Target"}
+    if any(block.kind not in allowed for block in blocks):
+        return False
+    if any(
+        key in workspace.documents[path].source.metadata
+        for path in {block.path for block in blocks} for key in ("profile", "profiles", "precedence")
+    ):
+        return False
+    norms = [block for block in blocks if block.kind in {"Rule", "Invariant"}]
+    if not any(block.kind == "Rule" for block in norms) or not any(block.kind == "Invariant" for block in norms):
+        return False
+    terms: set[Block] = set()
+    modes: set[Block] = set()
+    for norm in norms:
+        if not norm.anchor:
+            return False
+        if norm.kind == "Rule":
+            parts = numeric_rule_parts(norm)
+            if parts is None:
+                return False
+            expression, condition = parts
+            if len(workspace.resolve(norm.path, "actor", expression.group(1))) != 1:
+                return False
+            if condition:
+                mode = workspace.resolve(norm.path, "term", condition.group(1))
+                if len(mode) != 1 or not term_attributes_supported(mode[0], {"Aliases"}):
+                    return False
+                modes.add(mode[0])
+            term_name = expression.group(2)
+            allowed_attributes = {"Unit", "Aliases"}
+        else:
+            term = invariant_model_term(workspace, norm)
+            if term is None or term in terms:
+                return False
+            terms.add(term)
+            continue
+        resolved = workspace.resolve(norm.path, "term", term_name)
+        if len(resolved) != 1 or resolved[0] in terms:
+            return False
+        term = resolved[0]
+        if not term_attributes_supported(term, allowed_attributes) or not numeric_unit_matches(expression, term):
+            return False
+        terms.add(term)
+    return not terms.intersection(modes) and sum(block.kind == "Define" for block in blocks) == len(terms | modes)
 
 
 def verify_check(workspace: Workspace, check: Block) -> Verification:
@@ -807,49 +922,76 @@ def verify_check(workspace: Workspace, check: Block) -> Verification:
         return Verification(check, "UNKNOWN", "Input has errors; no verification was performed.")
     lines = check.visible.splitlines()
     references = verifies(check)
-    if not check.anchor or len(lines) != 4 or references is None or len(references) != 1:
+    if not check.anchor or len(lines) not in {4, 5} or references is None or len(references) != 1:
         return Verification(check, "UNKNOWN", unknown)
     targets = workspace.resolve(check.path, "id", references[0])
     if len(targets) != 1:
         return Verification(check, "UNKNOWN", unknown)
     if targets[0].kind == "Table":
+        if len(lines) != 4:
+            return Verification(check, "UNKNOWN", unknown)
         return verify_table(workspace, check, targets[0], lines, scope)
-    given = NUMERIC_GIVEN.fullmatch(lines[2])
-    then = NUMERIC_THEN.fullmatch(lines[3])
-    if targets[0].kind != "Rule" or not given or not then or then.group(1) != references[0]:
+    if targets[0].kind != "Rule":
         return Verification(check, "UNKNOWN", unknown)
     rule = targets[0]
+    parts = numeric_rule_parts(rule)
+    if parts is None:
+        return Verification(check, "UNKNOWN", unknown)
+    expression, condition = parts
+    if condition:
+        if len(lines) != 5:
+            return Verification(check, "UNKNOWN", unknown)
+        mode_given = MODE_GIVEN.fullmatch(lines[2])
+        given = NUMERIC_AND.fullmatch(lines[3])
+        then = NUMERIC_THEN.fullmatch(lines[4])
+        modes = workspace.resolve(rule.path, "term", condition.group(1))
+        observed_modes = workspace.resolve(check.path, "term", mode_given.group(1)) if mode_given else []
+        if (len(modes) != 1 or observed_modes != modes or mode_given is None
+                or mode_given.group(2) != condition.group(2)
+                or not term_attributes_supported(modes[0], {"Aliases"})):
+            return Verification(check, "UNKNOWN", unknown)
+    else:
+        if len(lines) != 4:
+            return Verification(check, "UNKNOWN", unknown)
+        given = NUMERIC_GIVEN.fullmatch(lines[2])
+        then = NUMERIC_THEN.fullmatch(lines[3])
+    if not given or not then or then.group(1) != references[0]:
+        return Verification(check, "UNKNOWN", unknown)
     scope_blocks = [
         block for path in scope for block in workspace.documents[path].blocks
     ]
     rules = [block for block in scope_blocks if block.kind == "Rule"]
-    unsupported = {"Invariant", "Exception", "Amend", "State", "Procedure", "Table"}
+    invariants = [block for block in scope_blocks if block.kind == "Invariant"]
+    unsupported = {"Exception", "Amend", "State", "Procedure", "Table"}
     if rule not in rules or any(block.kind in unsupported for block in scope_blocks):
         return Verification(check, "UNKNOWN", unknown)
-    if len(rules) > 1 and (
-        len(scope) != 1
-        or len(workspace.documents) != 1
-        or any(block.kind not in {
+    if invariants and not independent_mixed_numeric_models(workspace, scope_blocks):
+        return Verification(check, "UNKNOWN", unknown)
+    if len(rules) > 1 and not invariants and (
+        any(block.kind not in {
             "Frontmatter", "Raw", "Heading", "Note", "Define", "Actor", "Rule", "Check", "Target",
         } for block in scope_blocks)
-        or any(key in workspace.documents[rule.path].source.metadata for key in ("imports", "profile", "profiles"))
+        or any(
+            key in workspace.documents[path].source.metadata
+            for path in scope for key in ("profile", "profiles", "precedence")
+        )
         or not independent_numeric_rules(workspace, rules)
     ):
         return Verification(check, "UNKNOWN", unknown)
-    if len(rule.visible.splitlines()) != 1:
-        return Verification(check, "UNKNOWN", unknown)
-    expression = NUMERIC_RULE.fullmatch(rule.header)
-    if not expression or expression.group(2) != given.group(1):
+    if expression.group(2) != given.group(1):
         return Verification(check, "UNKNOWN", unknown)
     actor = workspace.resolve(rule.path, "actor", expression.group(1))
     rule_terms = workspace.resolve(rule.path, "term", expression.group(2))
     check_terms = workspace.resolve(check.path, "term", given.group(1))
     if len(actor) != 1 or len(rule_terms) != 1 or check_terms != rule_terms:
         return Verification(check, "UNKNOWN", unknown)
-    for line in rule_terms[0].visible.splitlines()[1:]:
-        attribute = re.match(r"^  ([A-Za-z][A-Za-z0-9-]*):", line)
-        if attribute and attribute.group(1) not in {"Unit", "Aliases"}:
-            return Verification(check, "UNKNOWN", unknown)
+    if condition and modes == rule_terms:
+        return Verification(check, "UNKNOWN", unknown)
+    if not term_attributes_supported(rule_terms[0], {"Unit", "Aliases"}):
+        return Verification(check, "UNKNOWN", unknown)
+    if not numeric_unit_matches(given, rule_terms[0]) or not numeric_unit_matches(expression, rule_terms[0]):
+        return Verification(check, "UNKNOWN", "An explicit unit does not match the term's declared unit.")
+    given_unit = given.group("unit") or given.group("percent")
     actual = Decimal(given.group(2))
     limit = Decimal(expression.group(4))
     operation = expression.group(3)
@@ -864,7 +1006,27 @@ def verify_check(workspace: Workspace, check: Block) -> Verification:
     expected = then.group(2) == "satisfied"
     status = "PASS" if satisfied == expected else "FAIL"
     detail = f"Decimal model: {actual} {operation} {limit} is {satisfied}; expected {then.group(2)}."
+    if given_unit:
+        detail += f" Explicit unit: {given_unit}."
+    bound_unit = expression.group("unit") or expression.group("percent")
+    if bound_unit:
+        detail += f" Bound unit: {bound_unit}."
+    if condition:
+        detail = f"Assumed [[{condition.group(1)}]] is {condition.group(2)}. {detail}"
     return Verification(check, status, detail)
+
+
+def independent_invariant_models(workspace: Workspace, blocks: list[Block], invariants: list[Block]) -> bool:
+    definitions = [block for block in blocks if block.kind == "Define"]
+    if not invariants or len(definitions) != len(invariants):
+        return False
+    terms: set[Block] = set()
+    for invariant in invariants:
+        term = invariant_model_term(workspace, invariant)
+        if term is None or term in terms:
+            return False
+        terms.add(term)
+    return True
 
 
 def verify_invariant(workspace: Workspace, invariant: Block) -> Verification:
@@ -872,18 +1034,24 @@ def verify_invariant(workspace: Workspace, invariant: Block) -> Verification:
     scope = workspace.scopes[workspace.entry] | workspace.scopes[invariant.path]
     if any(item.severity == "ERROR" and item.path in scope for item in workspace.diagnostics):
         return Verification(invariant, "UNKNOWN", "Input has errors; no proof was performed.")
-    if len(scope) != 1 or invariant.path != workspace.entry:
-        return Verification(invariant, "UNKNOWN", unknown)
-    document = workspace.documents[invariant.path]
-    if any(key in document.source.metadata for key in ("imports", "profile", "precedence")):
+    if any(
+        key in workspace.documents[path].source.metadata
+        for path in scope for key in ("profile", "profiles", "precedence")
+    ):
         return Verification(invariant, "UNKNOWN", unknown)
     allowed = {"Frontmatter", "Raw", "Heading", "Note", "Define", "Actor", "Check", "Target", "Invariant"}
-    blocks = document.blocks
+    blocks = [block for path in scope for block in workspace.documents[path].blocks]
+    invariants = [block for block in blocks if block.kind == "Invariant"]
+    rules = [block for block in blocks if block.kind == "Rule"]
+    if rules and not independent_mixed_numeric_models(workspace, blocks):
+        return Verification(invariant, "UNKNOWN", unknown)
+    if rules:
+        allowed.add("Rule")
     if (
         not invariant.anchor or len(invariant.visible.splitlines()) != 1
-        or sum(block.kind == "Invariant" for block in blocks) != 1
-        or sum(block.kind == "Define" for block in blocks) != 1
         or any(block.kind not in allowed for block in blocks)
+        or (not rules and len(invariants) == 1 and sum(block.kind == "Define" for block in blocks) != 1)
+        or (not rules and len(invariants) > 1 and not independent_invariant_models(workspace, blocks, invariants))
     ):
         return Verification(invariant, "UNKNOWN", unknown)
     expression = NUMERIC_INVARIANT.fullmatch(invariant.header)
@@ -900,6 +1068,8 @@ def verify_invariant(workspace: Workspace, invariant: Block) -> Verification:
             if name not in {"Range", "Unit", "Aliases"} or name in seen or not value:
                 return Verification(invariant, "UNKNOWN", unknown)
             seen.add(name)
+    if not numeric_unit_matches(expression, terms[0]):
+        return Verification(invariant, "UNKNOWN", "The invariant unit does not match the term's declared unit.")
     ranges = field_values(terms[0], "Range")
     bounds = CLOSED_RANGE.fullmatch(ranges[0].strip()) if len(ranges) == 1 else None
     if not bounds:
@@ -925,6 +1095,9 @@ def verify_invariant(workspace: Workspace, invariant: Block) -> Verification:
     elif operation == "!=" and lower <= limit <= upper:
         counterexample = limit
     model = f"Closed decimal model [[{expression.group(1)}]] in [{lower}, {upper}]"
+    bound_unit = expression.group("unit") or expression.group("percent")
+    if bound_unit:
+        model += f" (bound unit: {bound_unit})"
     if counterexample is None:
         return Verification(invariant, "PROVED", f"{model}: every value satisfies {operation} {limit}.")
     satisfies = {
@@ -1001,6 +1174,33 @@ def display_id(workspace: Workspace, block: Block) -> str:
     doc_id = workspace.documents[block.path].source.metadata.get("doc_id")
     label = block.anchor or f"line-{block.line}"
     return f"{doc_id}:{label}" if isinstance(doc_id, str) else f"{display_path(block.path)}:{label}"
+
+
+def traceability_relations(workspace: Workspace) -> list[TraceRelation]:
+    relations: list[TraceRelation] = []
+    for path in sorted(workspace.documents):
+        for block in workspace.documents[path].blocks:
+            for offset, line in enumerate(block.visible.splitlines()[1:], 1):
+                match = re.fullmatch(r"  (Cites|Refines|Satisfies):[ \t]*(.*)", line)
+                if not match:
+                    continue
+                name, value = match.groups()
+                references = token_list(value, REFERENCE)
+                if not references:
+                    workspace.diagnostics.append(Diagnostic(
+                        "ERROR", "LINK-RELATION-ERR", path, block.line + offset, block.anchor, line,
+                        f"{name} requires a comma-separated list of references.",
+                    ))
+                    relations.append(TraceRelation(block, block.line + offset, name, value, "invalid", None))
+                    continue
+                for reference in references:
+                    targets = workspace.resolve(path, "id", reference)
+                    status = "resolved" if len(targets) == 1 else "unresolved" if not targets else "ambiguous"
+                    relations.append(TraceRelation(
+                        block, block.line + offset, name, reference, status,
+                        targets[0] if len(targets) == 1 else None,
+                    ))
+    return relations
 
 
 def print_report(report: Report) -> None:
@@ -1083,20 +1283,45 @@ def json_input_error(entry: Path, exc: Exception) -> dict[str, object]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--format", choices=("text", "json"), default="text", help="Output format (default: text)")
+    parser.add_argument("--traceability", action="store_true", help="Inventory Cites, Refines, and Satisfies references")
     parser.add_argument("document", type=Path, help="Local Norma Markdown entry document")
     args = parser.parse_args()
     try:
         report = check_file(args.document)
     except (OSError, UnicodeError, ValueError, yaml.YAMLError) as exc:
         if args.format == "json":
-            print(json.dumps(json_input_error(args.document, exc), ensure_ascii=False, indent=2))
+            payload = json_input_error(args.document, exc)
+            if args.traceability:
+                payload["relations"] = []
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
             print(f"[ERROR] PARSE-SYNTAX-ERR: {exc}", file=sys.stderr)
         return 1
+    relations = traceability_relations(report.workspace) if args.traceability else None
+    if relations is not None:
+        report.verification = verify_workspace(report.workspace)
     if args.format == "json":
-        print(json.dumps(json_report(report), ensure_ascii=False, indent=2))
+        payload = json_report(report)
+        if relations is not None:
+            payload["relations"] = [
+                {
+                    "source": block_record(report.workspace, item.source),
+                    "line": item.line, "relation": item.relation, "reference": item.reference,
+                    "status": item.status,
+                    "target": block_record(report.workspace, item.target) if item.target else None,
+                }
+                for item in relations
+            ]
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         print_report(report)
+        if relations is not None:
+            print("\nRelationship inventory (references only; not verification or a completeness assessment):")
+            if not relations:
+                print("  No Cites, Refines, or Satisfies fields.")
+            for item in relations:
+                target = f"[{display_id(report.workspace, item.target)}]" if item.target else json.dumps(item.reference, ensure_ascii=False)
+                print(f"  [{display_id(report.workspace, item.source)}] {item.relation} {target} ({item.status}; line {item.line})")
     return 1 if report.failed else 0
 
 

@@ -341,6 +341,99 @@ class OfflineCheckerTests(unittest.TestCase):
                 self.assertTrue(all(result.status == "UNKNOWN" for result in report.verification))
                 self.assertTrue(report.failed)
 
+    def test_invariant_uses_imported_range_and_checks_all_imported_blocks(self):
+        terms = self.document(
+            "terms.md", "TERMS", "Define: [[Load]]\n  Range: [0, 100]\n  Unit: percent\n",
+        )
+        entry = self.document(
+            "entry.md", "ENTRY", "[INV-01] Invariant: [[Load]] MUST <= 100\n",
+            fields="imports: [terms.md]\n",
+        )
+        report = check_file(entry)
+        self.assertEqual([result.status for result in report.verification], ["PROVED"])
+
+        terms.write_text(terms.read_text(encoding="utf-8").replace("[0, 100]", "[0, 101]"), encoding="utf-8")
+        report = check_file(entry)
+        self.assertEqual([result.status for result in report.verification], ["VIOLATED"])
+        self.assertIn("counterexample 101", report.verification[0].detail)
+
+        terms.write_text(terms.read_text(encoding="utf-8") + "\n[INV-02] Invariant: [[Load]] MUST >= 0\n", encoding="utf-8")
+        report = check_file(entry)
+        self.assertTrue(all(result.status == "UNKNOWN" for result in report.verification))
+
+    def test_independent_invariants_are_proved_or_refuted_separately(self):
+        body = (
+            "Define: [[Load]]\n  Range: [0, 100]\n  Unit: percent\n\n"
+            "Define: [[Latency]]\n  Range: [0, 250]\n  Unit: ms\n\n"
+            "[INV-01] Invariant: [[Load]] MUST <= 100\n\n"
+            "[INV-02] Invariant: [[Latency]] MUST <= 250\n"
+        )
+        path = self.document("invariants.md", "INVARIANTS", body)
+        report = check_file(path)
+        self.assertEqual([result.status for result in report.verification], ["PROVED", "PROVED"])
+
+        path.write_text(path.read_text(encoding="utf-8").replace("[0, 250]", "[0, 251]"), encoding="utf-8")
+        report = check_file(path)
+        self.assertEqual([result.status for result in report.verification], ["PROVED", "VIOLATED"])
+        self.assertIn("counterexample 251", report.verification[1].detail)
+
+    def test_interacting_or_unsupported_invariants_remain_unknown(self):
+        for extra in (
+            "[INV-02] Invariant: [[Load]] MUST >= 0\n",
+            "Define: [[Latency]]\n  Range: [0, 250]\n\n"
+            "[INV-02] Invariant: [[Latency]] MUST <= 250\n  Scope: Production\n",
+        ):
+            with self.subTest(extra=extra):
+                path = self.invariant_document(extra=extra)
+                report = check_file(path)
+                self.assertTrue(all(result.status == "UNKNOWN" for result in report.verification))
+                self.assertTrue(report.failed)
+
+    def test_independent_rule_and_invariant_are_evaluated_separately(self):
+        path = self.numeric_document()
+        text = path.read_text(encoding="utf-8")
+        text += (
+            "\nDefine: [[Latency]]\n  Range: [0, 250]\n  Unit: ms\n\n"
+            "[INV-01] Invariant: [[Latency]] MUST <= 250\n"
+        )
+        path.write_text(text, encoding="utf-8")
+        report = check_file(path)
+        self.assertEqual([result.status for result in report.verification], ["PASS", "PROVED"])
+
+        for altered in (
+            text.replace("[[Latency]] MUST <= 250", "[[Load]] MUST <= 250"),
+            text.replace("MUST [[Load]] <= 10\n", "MUST [[Load]] <= 10\n  Scope: Production\n"),
+            text.replace("MUST [[Load]] <= 10\n", "MUST [[Load]] <= 10\n  When: [[Load]] is Active\n"),
+            text.replace("  Range: [0, 250]", "  Range: [0, 250]\n  Formula: 5"),
+        ):
+            with self.subTest(altered=altered):
+                path.write_text(altered, encoding="utf-8")
+                report = check_file(path)
+                self.assertTrue(all(result.status == "UNKNOWN" for result in report.verification))
+                self.assertTrue(report.failed)
+
+    def test_scoped_rule_can_coexist_with_an_independent_invariant(self):
+        source = self.numeric_document(given="10")
+        text = source.read_text(encoding="utf-8").replace(
+            "[REQ-01] Rule:", "Define: [[Mode]]\n  Operating mode.\n\n[REQ-01] Rule:",
+        ).replace(
+            "MUST [[Load]] <= 10\n", "MUST [[Load]] <= 10\n  When: [[Mode]] is Active\n",
+        ).replace(
+            "  Given [[Load]] = 10\n", "  Given [[Mode]] is Active\n  And [[Load]] = 10\n",
+        ) + (
+            "\nDefine: [[Latency]]\n  Range: [0, 250]\n  Unit: ms\n\n"
+            "[INV-01] Invariant: [[Latency]] MUST <= 250\n"
+        )
+        source.write_text(text, encoding="utf-8")
+        report = check_file(source)
+        self.assertEqual([item.status for item in report.verification], ["PASS", "PROVED"])
+
+        source.write_text(
+            text.replace("[[Mode]] is Active", "[[Latency]] is Active"), encoding="utf-8",
+        )
+        report = check_file(source)
+        self.assertTrue(all(item.status == "UNKNOWN" for item in report.verification))
+
     def test_numeric_verification_uses_exact_decimal_comparisons(self):
         for given, operator, limit, expected, status in (
             ("0.3", "==", "0.30", "satisfied", "PASS"),
@@ -353,6 +446,51 @@ class OfflineCheckerTests(unittest.TestCase):
                 report = check_file(self.numeric_document(given=given, operator=operator, limit=limit, expected=expected))
                 self.assertEqual([result.status for result in report.verification], [status])
                 self.assertEqual(report.failed, status != "PASS")
+
+    def test_numeric_scenarios_validate_explicit_units_without_conversion(self):
+        for unit, given, status in (
+            ("ms", "10 ms", "PASS"),
+            ("ms", "10 s", "UNKNOWN"),
+            ("percent", "10%", "PASS"),
+            ("percent", "10 %", "PASS"),
+            ("percent", "10 percent", "PASS"),
+            ("ms", "10%", "UNKNOWN"),
+        ):
+            with self.subTest(unit=unit, given=given):
+                path = self.numeric_document(given=given)
+                path.write_text(
+                    path.read_text(encoding="utf-8").replace("Unit: percent", f"Unit: {unit}"),
+                    encoding="utf-8",
+                )
+                report = check_file(path)
+                self.assertEqual([item.status for item in report.verification], [status])
+                self.assertEqual(report.failed, status != "PASS")
+
+        path = self.numeric_document(given="10 ms")
+        path.write_text(
+            path.read_text(encoding="utf-8").replace("  Unit: percent\n", ""),
+            encoding="utf-8",
+        )
+        self.assertEqual([item.status for item in check_file(path).verification], ["UNKNOWN"])
+
+    def test_numeric_bounds_accept_only_matching_explicit_units(self):
+        for unit, bound, expected in (
+            ("ms", "10 ms", "PASS"),
+            ("ms", "10 s", "UNKNOWN"),
+            ("percent", "10%", "PASS"),
+            ("ms", "10%", "UNKNOWN"),
+        ):
+            with self.subTest(unit=unit, bound=bound):
+                path = self.numeric_document(limit=bound)
+                path.write_text(
+                    path.read_text(encoding="utf-8").replace("Unit: percent", f"Unit: {unit}"),
+                    encoding="utf-8",
+                )
+                self.assertEqual([item.status for item in check_file(path).verification], [expected])
+        for bound, expected in (("100%", "PROVED"), ("100 ms", "UNKNOWN")):
+            with self.subTest(invariant=bound):
+                report = check_file(self.invariant_document(bound=bound))
+                self.assertEqual([item.status for item in report.verification], [expected])
 
     def test_independent_numeric_rules_can_be_checked_in_one_document(self):
         path = self.numeric_document()
@@ -367,6 +505,34 @@ class OfflineCheckerTests(unittest.TestCase):
         report = check_file(path)
         self.assertEqual([result.status for result in report.verification], ["PASS", "PASS"])
         self.assertFalse(report.failed)
+
+    def test_numeric_rule_is_checked_only_under_matching_mode_assumption(self):
+        path = self.numeric_document(given="10")
+        text = path.read_text(encoding="utf-8").replace(
+            "[REQ-01] Rule:", "Define: [[Operating Mode]]\n  Current gateway mode.\n\n[REQ-01] Rule:",
+        ).replace(
+            "MUST [[Load]] <= 10\n", "MUST [[Load]] <= 10\n  When: [[Operating Mode]] is Active\n",
+        ).replace(
+            "  Given [[Load]] = 10\n",
+            "  Given [[Operating Mode]] is Active\n  And [[Load]] = 10\n",
+        )
+        path.write_text(text, encoding="utf-8")
+        report = check_file(path)
+        self.assertEqual([result.status for result in report.verification], ["PASS"])
+        self.assertIn("Operating Mode", report.verification[0].detail)
+        self.assertIn("Active", report.verification[0].detail)
+
+        for altered in (
+            text.replace("Given [[Operating Mode]] is Active", "Given [[Operating Mode]] is Maintenance"),
+            text.replace("  Given [[Operating Mode]] is Active\n  And ", "  Given "),
+            text.replace("When: [[Operating Mode]] is Active", "When: [[Operating Mode]] is Active or Maintenance"),
+            text.replace("  Current gateway mode.", "  Current gateway mode.\n  Value: Maintenance"),
+        ):
+            with self.subTest(altered=altered):
+                path.write_text(altered, encoding="utf-8")
+                report = check_file(path)
+                self.assertEqual([result.status for result in report.verification], ["UNKNOWN"])
+                self.assertTrue(report.failed)
 
     def test_shared_term_alias_and_unsupported_second_rule_are_unknown(self):
         for extra in (
@@ -383,7 +549,7 @@ class OfflineCheckerTests(unittest.TestCase):
                 self.assertEqual([result.status for result in report.verification], ["UNKNOWN"])
                 self.assertTrue(report.failed)
 
-    def test_independent_rules_reject_unsupported_attributes_and_imports(self):
+    def test_independent_rules_reject_unsupported_attributes(self):
         path = self.numeric_document()
         text = path.read_text(encoding="utf-8")
         second = (
@@ -391,14 +557,6 @@ class OfflineCheckerTests(unittest.TestCase):
             "[REQ-02] Rule: [@Gateway] MUST [[Latency]] <= 250\n"
         )
         path.write_text(text + second, encoding="utf-8")
-        self.assertEqual([result.status for result in check_file(path).verification], ["UNKNOWN"])
-
-        self.document("extra.md", "EXTRA", "Additional context.\n")
-        path.write_text(
-            text.replace("status: draft\n", "status: draft\nimports: [extra.md]\n")
-            + second.replace("  Range: [0, 250]\n", ""),
-            encoding="utf-8",
-        )
         self.assertEqual([result.status for result in check_file(path).verification], ["UNKNOWN"])
 
     def test_sla_example_verifies_only_the_three_table_boundaries(self):
@@ -524,6 +682,18 @@ class OfflineCheckerTests(unittest.TestCase):
         self.assertTrue(any("scenario title" in item.message for item in report.workspace.diagnostics))
         self.assertEqual([result.status for result in report.verification], ["UNKNOWN"])
 
+    def test_numeric_rule_rejects_duplicate_or_empty_units(self):
+        for replacement in ("  Unit: percent\n  Unit: ms", "  Unit: "):
+            with self.subTest(replacement=replacement):
+                path = self.numeric_document()
+                path.write_text(
+                    path.read_text(encoding="utf-8").replace("  Unit: percent", replacement),
+                    encoding="utf-8",
+                )
+                report = check_file(path)
+                self.assertEqual([result.status for result in report.verification], ["UNKNOWN"])
+                self.assertTrue(report.failed)
+
     def test_exception_or_additional_rule_makes_numeric_model_unknown(self):
         for extra in (
             "[EX-01] Exception:\n  Overrides: [#REQ-01]\n  When: maintenance\n\n",
@@ -585,6 +755,88 @@ class OfflineCheckerTests(unittest.TestCase):
                     {anchor: "UNKNOWN" for anchor in checks},
                 )
                 self.assertTrue(report.failed)
+
+    def test_opt_in_traceability_inventory_resolves_cross_document_relations(self):
+        source = ROOT / "assets" / "examples" / "gateway-ssdd.norma.md"
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--format", "json", "--traceability", str(source)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stdout)
+        relations = payload["relations"]
+        self.assertTrue(all(relation["status"] == "resolved" for relation in relations))
+        self.assertTrue(any(
+            relation["source"]["doc_id"] == "EX-GW-SSDD"
+            and relation["source"]["anchor"] == "DES-VALIDATOR"
+            and relation["relation"] == "Satisfies"
+            and relation["target"]["doc_id"] == "EX-GW-SSS"
+            and relation["target"]["anchor"] == "REQ-01"
+            for relation in relations
+        ))
+        self.assertTrue(any(
+            relation["source"]["doc_id"] == "EX-VAL-SSS"
+            and relation["relation"] == "Refines"
+            and relation["target"]["anchor"] == "REQ-02"
+            for relation in relations
+        ))
+        self.assertTrue(all(item["status"] == "UNKNOWN" for item in payload["verification"]))
+
+    def test_traceability_inventory_reports_invalid_and_unresolved_relations(self):
+        path = self.document(
+            "entry.md", "ENTRY",
+            "[SRC-01] Entity: Source\n"
+            "  Cites: [#MISSING]\n"
+            "  Refines: [#SRC-01], invalid\n",
+        )
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--format", "json", "--traceability", str(path)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stdout)
+        self.assertEqual({relation["status"] for relation in payload["relations"]}, {"unresolved", "invalid"})
+        self.assertTrue(any(diagnostic["code"] == "LINK-RELATION-ERR" for diagnostic in payload["diagnostics"]))
+        self.assertTrue(all(relation["target"] is None for relation in payload["relations"]))
+
+    def test_traceability_text_and_input_error_json(self):
+        source = self.document(
+            "entry.md", "ENTRY",
+            "[SRC-01] Entity: Source\n\n"
+            "[DES-01] Entity: Design\n  Satisfies: [#SRC-01]\n",
+        )
+        text = subprocess.run(
+            [sys.executable, str(SCRIPT), "--traceability", str(source)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(text.returncode, 0, text.stderr)
+        self.assertIn("[ENTRY:DES-01] Satisfies [ENTRY:SRC-01] (resolved;", text.stdout)
+        self.assertIn("not verification or a completeness assessment", text.stdout)
+
+        missing = subprocess.run(
+            [sys.executable, str(SCRIPT), "--format", "json", "--traceability", str(self.workdir / "missing.md")],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(missing.returncode, 1)
+        payload = json.loads(missing.stdout)
+        self.assertTrue(payload["failed"])
+        self.assertEqual(payload["relations"], [])
+
+    def test_traceability_errors_prevent_a_numeric_pass(self):
+        source = self.numeric_document()
+        source.write_text(
+            source.read_text(encoding="utf-8")
+            + "\n[DES-01] Entity: Design\n  Satisfies: invalid\n",
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--format", "json", "--traceability", str(source)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stdout)
+        self.assertEqual([item["status"] for item in payload["verification"]], ["UNKNOWN"])
+        self.assertTrue(any(item["code"] == "LINK-RELATION-ERR" for item in payload["diagnostics"]))
 
     def test_sss_and_ssdd_example_traceability_is_bidirectional_and_matches_tables(self):
         examples = ROOT / "assets" / "examples"

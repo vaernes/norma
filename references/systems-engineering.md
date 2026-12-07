@@ -84,10 +84,12 @@ For Norma documents:
   `Satisfies:` for an intended design allocation, and `Depends-On:` for
   dependencies where appropriate. A `Check:` uses `Verifies:` to identify
   what it addresses. These links express intent, not independent evidence.
-- The offline checker resolves supported references and counts `Check:`
-  links; it does not construct a complete SSS-to-SSDD matrix or assess its
-  adequacy. Its `UNKNOWN` result is not a test result. Review completeness,
-  traceability, and real-world verification evidence separately.
+-   The offline checker resolves supported references and counts `Check:`
+  links. Its optional `--traceability` inventory lists `Cites:`, `Refines:`,
+  and `Satisfies:` links across imports, but does not construct a complete
+  SSS-to-SSDD matrix or assess its adequacy. Its `UNKNOWN` result is not a test
+  result. Review completeness, traceability, and real-world verification
+  evidence separately.
 
 ## Exercising the skill
 
