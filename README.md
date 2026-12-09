@@ -1,5 +1,11 @@
 # Norma
 
+[![Status: prototype](https://img.shields.io/badge/status-prototype-orange)](#project-status)
+[![Tools version: 0.1.0](https://img.shields.io/badge/tools-0.1.0-blue)](pyproject.toml)
+[![Python: 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+[![Tests](https://github.com/vaernes/norma/actions/workflows/test.yml/badge.svg)](https://github.com/vaernes/norma/actions/workflows/test.yml)
+
 Norma is an agent skill for creating and maintaining plain-text systems
 engineering documents, especially system/subsystem specifications (SSS) and
 system/subsystem design descriptions (SSDD). It includes a specification
@@ -108,31 +114,22 @@ Codex and Gemini CLI can share one copy in `~/.agents/skills/norma` or
 loading them; see its documentation for that step and external skill directories.
 For another Agent Skills client, use its supported skill directory.
 
-Clone into your chosen location. These examples use the user-wide Copilot
-location; replace it with the path from the table for another agent or scope.
-The destination must not already exist.
+Run the interactive installer from this checkout. It asks whether to install
+for the current workspace or user-wide, then asks which product to target. For
+a workspace install, run it from the workspace root. It copies the skill files
+without Git metadata and refuses to overwrite an existing installation.
 
 **Linux / macOS**
 
 ```bash
-SKILL_DIR="$HOME/.copilot/skills/norma"
-mkdir -p "$(dirname "$SKILL_DIR")"
-git clone https://github.com/vaernes/norma.git "$SKILL_DIR"
+python3 /path/to/norma/scripts/install_skill.py
 ```
 
 **Windows PowerShell**
 
 ```powershell
-$SkillDir = Join-Path $HOME ".copilot/skills/norma"
-New-Item -ItemType Directory -Force -Path (Split-Path -Parent $SkillDir) | Out-Null
-git clone https://github.com/vaernes/norma.git $SkillDir
+py -3 C:\path\to\norma\scripts\install_skill.py
 ```
-
-For a workspace installation, run from the workspace root and use an absolute
-destination, for example `"$PWD/.github/skills/norma"` or
-`(Join-Path (Get-Location).Path ".github/skills/norma")` in PowerShell. A nested
-clone is a separate Git repository; use a submodule or copy its files without
-`.git` if the skill should be tracked by the parent project.
 
 Start a new agent session and ask it to use the Norma skill. In VS Code, you
 can also select `/norma` in chat. The commands below use the user-wide Copilot
